@@ -1,0 +1,69 @@
+// The peds and vehicles around a place, traffic included, straight from the game's pools.
+#pragma once
+#include "timeline.h"
+#include "types.h"
+
+namespace world {
+
+struct Near { Entity e; float distSq; };
+
+// Up to CAP into OUT (with squared distance from HERE), how many into the result; -1 when this game build isn't known.
+// Traffic has no script handle, so the closest handle-less vehicles are given one, a few at a call, while the game's handle
+// pool has room. Script thread.
+int around(int kind, const Vector3& here, float radius, Near* out, int cap);
+
+// The loose objects within RADIUS that moved, rotated, broke or spawned as fragments since the last call.
+// Only these get a handle. Call it every frame so fast impacts keep their upright pre-impact pose.
+// BORN: when it came into the world (CLOCK of that call), -1 when it was already on the map.
+// MOUNT: what it was fixed on at the last call, a vehicle or another object, when it has just come off.
+// BROKEN: how many broken parts/flags it had at the last call (0 when intact before the hit).
+// ISFRAGMENT: true when the engine marked it as a broken-off fragment piece (CObject+0x101 & 0x40).
+// OWNER / OWNERREF: exact parent entity (CObject/CVehicle handle, and packed pool ref for static CBuildings too).
+struct Moved {
+    Entity e;
+    Vector3 before;
+    Vector3 beforeRot;
+    double born;
+    Mount mount;
+    uint16_t broken;
+    bool isFragment;
+    Entity owner;
+    uint32_t ownerRef;
+};
+int movedObjects(const Vector3& here, float radius, double clock, Moved* out, int cap);
+
+// Exact broken count (broken flag + missing fragCacheEntry groups) for a tracked object; -1 when build isn't known.
+int objectBrokenCount(const Entity& e);
+// Resets a fragment object's skeleton bones back to its intact rest pose (call right after FIX_OBJECT_FRAGMENT).
+void resetObjectSkeleton(const Entity& e);
+// Repairs a static non-pool entity (e.g., CBuilding sign/railing) by its packed pool ref (CObjectECS_C0A+0x27C).
+bool fixEntityByRef(uint32_t packedRef);
+
+// Active projectiles (grenades, molotovs, sticky bombs, rockets) within RADIUS. Script thread.
+int projectiles(const Vector3& here, float radius, Entity* out, int cap);
+
+// Installs the bullet-destruction hook so short/instant bullets are captured before CBulletManager frees them.
+bool install(HMODULE module);
+
+// Active and recently destroyed bullet flight segments from CBulletManager (start -> end in world space). Script thread.
+struct BulletSeg { uintptr_t key; Vector3 start, end; };
+int bullets(const Vector3& here, float radius, BulletSeg* out, int cap);
+
+// The speed of a train (each carriage has its own), metres a second along its track; null for anything else.
+float* railSpeed(const Entity& e);
+
+// Is its engine running (or being started)? FALSE for anything without one.
+bool engineOn(const Entity& e);
+// Whether SET_VEHICLE_UNDRIVEABLE may be called: it crashes on a vehicle that has no such component.
+bool hasDriveable(const Entity& e);
+
+// Reads/writes wheel spin angle, steering angle, suspension compression and angular speed on cars, bikes and bicycles.
+int readWheels(const Entity& e, WheelState* out, int cap);
+void writeWheels(const Entity& e, const WheelState* in, int count, bool writeSpeed);
+
+// Live usage of the game's script-handle pool (false when unknown on this build).
+bool handlePool(int* used, int* capacity);
+
+int handlesMade();
+
+}  // namespace world

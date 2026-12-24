@@ -1,0 +1,27 @@
+# Build outputs
+build/
+out/
+.vs/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+
+# Compiled binaries and debug symbols outside SDK/
+*.asi
+*.dll
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.exp
+
+# Runtime logs, screenshots, and local test files
+*.log
+shot-*.png
+RewindLab.txt
+RewindLab-look.txt
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

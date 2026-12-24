@@ -1,0 +1,770 @@
+#include "main.h"
+
+#include "world.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <vector>
+
+namespace world {
+namespace {
+
+// Addresses in game build 1.0.2.1; the pools' layout is in ViceHook's src/spawn.cpp.
+constexpr size_t kPedPool = 0xABB6918, kVehiclePool = 0xABBE8C8, kObjectPool = 0xABBE2E8;
+// Script-handle extension pool allocated by 0xD3BB00 (called from kHandleOf when mode == 2).
+constexpr size_t kHandlePool = 0x98F84A0, kHandlePoolRef = 0xD3BB32;
+// Live projectile pool read by 0x2568940 (GET_PROJECTILE_OF_PROJECTILE_TYPE_WITHIN_DISTANCE).
+constexpr size_t kProjectilePool = 0x99AAF70, kProjectilePoolRef = 0x256896E;
+// Live bullet array read by 0x253D000 (CBulletManager::IsBulletInArea) and freed via 0x1206FC0 (CBullet::~CBullet).
+constexpr size_t kBulletCount = 0x95874F8, kBulletList = 0x95871D8, kBulletRef = 0x253D017, kBulletDtor = 0x1206FC0;
+constexpr size_t kAttachOf = 0x4DE6250, kHandleOf = 0x2A6520, kPlaceOf = 0x3501B0;
+// kEntityOf: any entity from its handle. The one next to the bone natives, 0x526E340, only knows peds.
+constexpr size_t kEntityOf = 0x4372D0, kTrainOf = 0x5EF460, kWheelComp = 0x515D910, kVehicleType = 0xFA, kSpeeds = 0x1A4;
+constexpr size_t kEngineOf = 0x50572A0, kDriveableOf = 0xF7490;
+constexpr size_t kObjPhysComp = 0x4DD11E0, kResolveRef = 0x4DE7C70;
+constexpr size_t kFixFrag = 0x2BF83F0, kFragSkeleton = 0x51E6CF0, kResetSkeleton = 0x12F6B30;
+constexpr uint32_t kNoRef = 0x1FFFFu;
+constexpr size_t kWheelCountOff = 0x94, kWheelArrayOff = 0x98;
+constexpr size_t kWheelSpeedOff = 0x14, kWheelSpinOff = 0x1280;
+struct Pool {
+    uint8_t* items;
+    uint32_t stride, capacity, used, reserved;
+    uint64_t pages, freeHead;
+    uint32_t* slots;
+    uint32_t mask;
+};
+constexpr int kFind = 0, kMake = 2, kMadePerCall = 24;
+constexpr int kFallbackMostMade = 400;  // only used if kHandlePool can't be read
+constexpr uint32_t kMinFreeHandles = 128;
+int g_made = 0;
+
+using BulletDtor = void (*)(uint8_t*);
+BulletDtor g_bulletDtor = nullptr;
+std::mutex g_bulletLock;
+std::vector<BulletSeg> g_capturedBullets;
+
+static int extractBulletSegs(uint8_t* b, BulletSeg* out, int cap) {
+    __try {
+        if (!b) return 0;
+        int segs = *reinterpret_cast<int*>(b + 0x1F0);
+        if (segs <= 0) return 0;
+        if (segs > 16) segs = 16;
+        int found = 0;
+        for (int r = 0; r < segs && found < cap; r++) {
+            uint8_t* seg = *reinterpret_cast<uint8_t**>(b + 0x170 + static_cast<size_t>(r) * 8);
+            if (!seg) continue;
+            const float* e = reinterpret_cast<const float*>(seg);
+            const float* s = reinterpret_cast<const float*>(seg + 0x10);
+            if (!std::isfinite(s[0]) || !std::isfinite(s[1]) || !std::isfinite(s[2]) ||
+                !std::isfinite(e[0]) || !std::isfinite(e[1]) || !std::isfinite(e[2]))
+                continue;
+            const float sx = e[0] - s[0], sy = e[1] - s[1], sz = e[2] - s[2];
+            const float lenSq = sx * sx + sy * sy + sz * sz;
+            if (lenSq < 0.01f || lenSq > 500.0f * 500.0f) continue;
+            const uintptr_t key = reinterpret_cast<uintptr_t>(b) ^ (static_cast<uintptr_t>(r) * 0x9E3779B9ull);
+            out[found++] = {key, Vector3{s[0], s[1], s[2]}, Vector3{e[0], e[1], e[2]}};
+        }
+        return found;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+static void onBulletDtor(uint8_t* b) {
+    BulletSeg tmp[16];
+    const int n = extractBulletSegs(b, tmp, 16);
+    if (n > 0) {
+        std::lock_guard<std::mutex> lock(g_bulletLock);
+        if (g_capturedBullets.size() < 256)
+            g_capturedBullets.insert(g_capturedBullets.end(), tmp, tmp + n);
+    }
+    g_bulletDtor(b);
+}
+
+bool readPoolAt(uint8_t* game, size_t rva, Pool* p) {
+    uint8_t* at = nullptr;
+    return memRead(game + rva, &at, 8) && at && memRead(at, p, sizeof(*p)) && p->items && p->slots &&
+           p->stride >= 0x10 && p->stride <= 0x4000 && p->capacity > 0 && p->capacity <= 65536 && p->mask && p->used <= p->capacity;
+}
+
+bool readPool(uint8_t* game, int kind, Pool* p) {
+    return readPoolAt(game, kind == VH_WORLD_PEDS ? kPedPool : kind == VH_WORLD_VEHICLES ? kVehiclePool : kObjectPool, p);
+}
+
+bool readHandlePool(uint8_t* game, Pool* p) {
+    if (!game || memcmp(game + kHandlePoolRef, "\x48\x8b\x0d\x67\xc9\xbb\x08", 7)) return false;
+    return readPoolAt(game, kHandlePool, p);
+}
+
+// Budget of new script handles we may safely allocate right now without crowding the game's handle pool.
+int makeAllowance(uint8_t* game) {
+    Pool hp{};
+    if (readHandlePool(game, &hp)) {
+        const uint32_t reserve = std::max(kMinFreeHandles, hp.capacity / 4);
+        if (hp.used + reserve >= hp.capacity) return 0;
+        const uint32_t avail = hp.capacity - reserve - hp.used;
+        return static_cast<int>(std::min<uint32_t>(avail, kMadePerCall));
+    }
+    return g_made < kFallbackMostMade ? std::min(kMadePerCall, kFallbackMostMade - g_made) : 0;
+}
+
+bool placeOf(uint8_t* game, uint8_t* item, int kind, const Vector3& here, float radiusSq, float* distSq) {
+    __try {
+        if (kind == VH_WORLD_PEDS && item[0x30] != 3) return false;
+        alignas(16) float place[4] = {};
+        reinterpret_cast<void (*)(void*, float*, int)>(game + kPlaceOf)(item, place, 1);
+        const float x = place[0] - here.x, y = place[1] - here.y, z = place[2] - here.z;
+        const float d2 = x * x + y * y + z * z;
+        if (!(d2 <= radiusSq)) return false;
+        *distSq = d2;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool handleOf(uint8_t* game, uint8_t* item, int mode, Entity* out) {
+    __try {
+        alignas(16) uint64_t h[2] = {};
+        reinterpret_cast<void (*)(void*, uint64_t*, int)>(game + kHandleOf)(item, h, mode);
+        if (!h[0] || !h[1] || h[0] == ~0ull || h[1] == ~0ull) return false;
+        out->a = h[0], out->b = h[1];
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool one(uint8_t* game, uint8_t* item, int kind, const Vector3& here, float radius, bool mayMake, Entity* out, bool* made) {
+    float d2 = 0;
+    if (!placeOf(game, item, kind, here, radius * radius, &d2)) return false;
+    if (handleOf(game, item, kFind, out)) {
+        *made = false;
+        return true;
+    }
+    if (mayMake && handleOf(game, item, kMake, out)) {
+        *made = true;
+        return true;
+    }
+    return false;
+}
+
+bool flagsOf(const Pool& pool, uint32_t i, uint32_t* flags) {
+    __try {
+        *flags = pool.slots[i];
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+}  // namespace
+
+int around(int kind, const Vector3& here, float radius, Near* out, int cap) {
+    size_t size = 0;
+    if (getGameVersion() != 1794606036) return -1;
+    auto* game = static_cast<uint8_t*>(getGameImage(&size));
+    if (!game || memcmp(game + kHandleOf, "\x41\x56\x56\x57\x53\x48\x83\xec\x38", 9)) return -1;
+    Pool pool{};
+    if (!readPool(game, kind, &pool)) return -1;
+    const float radiusSq = radius * radius;
+    const int allowance = kind == VH_WORLD_VEHICLES ? makeAllowance(game) : 0;
+    struct Pending { uint8_t* item; float distSq; };
+    std::vector<Pending> pending;
+    if (allowance > 0) pending.reserve(64);
+    int found = 0;
+    for (uint32_t i = 0; i < pool.capacity && found < cap; i++) {
+        uint32_t flags = 0;
+        if (!flagsOf(pool, i, &flags)) return -1;
+        if ((flags & pool.mask) != pool.mask) continue;
+        uint8_t* item = pool.items + static_cast<size_t>(i) * pool.stride;
+        float d2 = 0;
+        if (!placeOf(game, item, kind, here, radiusSq, &d2)) continue;
+        Entity e;
+        if (handleOf(game, item, kFind, &e)) {
+            out[found++] = {e, d2};
+        } else if (allowance > 0) {
+            pending.push_back({item, d2});
+        }
+    }
+    if (!pending.empty() && found < cap) {
+        const size_t want = std::min<size_t>(pending.size(), static_cast<size_t>(allowance));
+        std::partial_sort(pending.begin(), pending.begin() + want, pending.end(),
+                          [](const Pending& a, const Pending& b) { return a.distSq < b.distSq; });
+        int made = 0;
+        for (size_t i = 0; i < want && found < cap && made < allowance; i++) {
+            Entity e;
+            if (!handleOf(game, pending[i].item, kMake, &e)) continue;
+            out[found++] = {e, pending[i].distSq};
+            made++, g_made++;
+        }
+    }
+    return found;
+}
+
+struct Place {
+    uint32_t slot = 0;  // the slot's flags, which change when it is used again
+    bool near_ = false;
+    uint16_t broken = 0;
+    float x = 0, y = 0, z = 0;
+    float mat[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    double born = -1;
+    uint8_t* on = nullptr;
+    Mount mount{};
+};
+
+// Counts both the CObject broken flag (+0xB0 bit 1) and any detached/broken groups in fragCacheEntry (+0x180 == 0xFFFF).
+// Catching per-group breaks detects partial sign/fence damage even when the root stump never moves or +0xB0 bit 1 wasn't toggled.
+static uint16_t fragBrokenCount(uint8_t* item) {
+    __try {
+        uint16_t broken = (item[0xB0] & 2) ? 1 : 0;
+        if (!(item[0xB0] & 0x10)) return broken;
+        uint8_t* fragInst = *reinterpret_cast<uint8_t**>(item + 0x38);
+        if (!fragInst) return broken;
+        uint8_t* cache = *reinterpret_cast<uint8_t**>(fragInst + 0x170);
+        if (!cache) return broken;
+        uint8_t* typePhys = *reinterpret_cast<uint8_t**>(fragInst + 0x1A8);
+        const int16_t totalGroups = typePhys ? *reinterpret_cast<const int16_t*>(typePhys + 0x34) : 0;
+        const int16_t cacheGroups = *reinterpret_cast<const int16_t*>(cache + 0x154);
+        const int16_t n = std::min<int16_t>(std::min<int16_t>(totalGroups, cacheGroups), 128);
+        if (n <= 0) return broken;
+        const uint8_t* groups = *reinterpret_cast<const uint8_t* const*>(cache + 0x158);
+        const uint16_t* status = *reinterpret_cast<const uint16_t* const*>(cache + 0x180);
+        if (!groups || !status) return broken;
+        uint16_t missing = 0;
+        for (int16_t i = 0; i < n; i++) {
+            const int16_t child = *reinterpret_cast<const int16_t*>(groups + static_cast<size_t>(i) * 24 + 8);
+            if (child < 0 || child >= 512 || status[child] == 0xFFFFu) missing++;
+        }
+        return static_cast<uint16_t>(broken + missing);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// Where the object in ITEM is (world pos + 3x4 orientation basis), if it is a loose one near HERE,
+// its exact broken-part count, and whether it is an engine-spawned broken fragment piece (+0x101 & 0x40).
+static bool looseAt(uint8_t* game, uint8_t* item, const Vector3& here, float radius, float* place, float* mat, uint16_t* broken, bool* isFrag) {
+    __try {
+        if (item[0x30] != 4) return false;
+        reinterpret_cast<void (*)(void*, float*, int)>(game + kPlaceOf)(item, place, 1);
+        const float x = place[0] - here.x, y = place[1] - here.y, z = place[2] - here.z;
+        if (!(x * x + y * y + z * z <= radius * radius)) return false;
+        memcpy(mat, item + 0x40, 48);
+        *broken = fragBrokenCount(item);
+        *isFrag = (item[0x101] & 0x40) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+static bool hasFragRefFns(uint8_t* game) {
+    return !memcmp(game + kObjPhysComp, "\x89\xc8\x25\x00\x00\x3e\x00\x3d\x00\x00\x08\x00", 12) &&
+           !memcmp(game + kResolveRef, "\x89\xca\x81\xe2\xff\xff\x01\x00\x81\xfa\xff\xff", 12);
+}
+
+static bool hasFragFixFns(uint8_t* game) {
+    return !memcmp(game + kFixFrag, "\x56\x48\x83\xec\x20\x48\x89\xce\xe8\xf3\xd4\x22", 12) &&
+           !memcmp(game + kFragSkeleton, "\x56\x48\x83\xec\x20\x48\x89\xce\xe8\xf3\xeb\xc3", 12) &&
+           !memcmp(game + kResetSkeleton, "\x41\x57\x41\x56\x41\x54\x56\x57\x53\x48\x63\x41", 12);
+}
+
+// Exact root parent entity of a broken fragment piece (written by CObject::InitBrokenFragment 0x38D8310 -> 0x2076C50 into C0A+0x27C).
+static uint8_t* fragParentOf(uint8_t* game, uint8_t* item, bool canResolve, uint32_t* outRef) {
+    *outRef = kNoRef;
+    if (!canResolve) return nullptr;
+    __try {
+        uint8_t* c0a = reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kObjPhysComp)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+        if (!c0a) return nullptr;
+        const uint32_t ref = *reinterpret_cast<const uint32_t*>(c0a + 0x27C);
+        if ((ref & kNoRef) == kNoRef) return nullptr;
+        *outRef = ref;
+        return reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kResolveRef)(ref);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *outRef = kNoRef;
+        return nullptr;
+    }
+}
+
+static uint8_t entityTypeOf(uint8_t* ent) {
+    __try {
+        return ent ? ent[0x30] : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// Does ITEM hang on something? ON: what, when that is a vehicle or an object, and PARENT and CHILD the two matrices.
+static bool attached(uint8_t* game, uint8_t* item, uint8_t** on, float* parent, float* child) {
+    __try {
+        auto* c = reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kAttachOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+        if (!c || !c[0x14C]) return false;
+        auto* holder = *reinterpret_cast<uint8_t**>(c + 0x10);
+        if (!holder || (holder[0x30] != 2 && holder[0x30] != 4)) return true;
+        memcpy(parent, holder + 0x40, 64);
+        memcpy(child, item + 0x40, 64);
+        *on = holder;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *on = nullptr;
+        return true;
+    }
+}
+
+int movedObjects(const Vector3& here, float radius, double clock, Moved* out, int cap) {
+    static double looked = -1;
+    static std::vector<Place> last;
+    size_t size = 0;
+    Pool pool{};
+    if (getGameVersion() != 1794606036) return 0;
+    auto* game = static_cast<uint8_t*>(getGameImage(&size));
+    if (!game || memcmp(game + kHandleOf, "\x41\x56\x56\x57\x53\x48\x83\xec\x38", 9) || !readPool(game, VH_WORLD_OBJECTS, &pool)) return 0;
+    // After a pause or a rewind nobody knows when the new ones came.
+    const bool followed = looked >= 0 && clock > looked && clock - looked < 0.5;
+    // Where things lay in the undone future is not where they come from.
+    if (clock < looked) for (Place& p : last) p.near_ = false;
+    looked = clock;
+    last.resize(pool.capacity);
+    const bool canResolve = hasFragRefFns(game);
+    const int allowance = makeAllowance(game);
+    int found = 0, made = 0;
+    std::vector<uint8_t*> parentsToEmit;
+    for (uint32_t i = 0; i < pool.capacity; i++) {
+        uint32_t flags = 0;
+        alignas(16) float at[4] = {};
+        float mat[12] = {};
+        uint8_t* item = pool.items + static_cast<size_t>(i) * pool.stride;
+        if (!flagsOf(pool, i, &flags) || (flags & pool.mask) != pool.mask) {
+            last[i] = {};
+            continue;
+        }
+        const Place before = last[i];
+        uint16_t broken = 0;
+        bool isFrag = false;
+        const bool near_ = looseAt(game, item, here, radius, at, mat, &broken, &isFrag);
+        Place cur{};
+        cur.slot = flags;
+        cur.near_ = near_;
+        cur.broken = broken;
+        cur.x = at[0], cur.y = at[1], cur.z = at[2];
+        memcpy(cur.mat, mat, sizeof(mat));
+        cur.born = before.slot == flags ? before.born : (followed ? clock : -1.0);
+        last[i] = cur;
+        if (!near_) continue;
+        alignas(16) float parent[16], child[16];
+        const bool hangs = attached(game, item, &last[i].on, parent, child);
+        if (last[i].on) last[i].mount = relative(parent, child);
+        if (hangs || found >= cap) continue;
+
+        const bool freshSlot = !before.near_ || before.slot != flags;
+        if (freshSlot) {
+            if (!followed) continue;
+            // Catch broken-off fragment pieces AND freshly-broken map props on their very first frame
+            // (before they fly away or come to rest between polls).
+            if (!isFrag && broken == 0) continue;
+            bool isNew = false;
+            if (!one(game, item, VH_WORLD_OBJECTS, here, radius, made < allowance, &out[found].e, &isNew)) {
+                last[i] = before;
+                continue;
+            }
+            out[found].before = Vector3{at[0], at[1], at[2]};
+            out[found].beforeRot = eulerFromMatrix(mat);
+            out[found].born = isFrag ? clock : -1.0;
+            out[found].broken = isFrag ? broken : 0;  // a newborn map prop that broke on impact was intact right before
+            out[found].mount = {};
+            out[found].isFragment = isFrag;
+            out[found].owner = Entity{};
+            out[found].ownerRef = kNoRef;
+            if (isFrag) {
+                uint32_t ownerRef = kNoRef;
+                uint8_t* ownerEnt = fragParentOf(game, item, canResolve, &ownerRef);
+                out[found].ownerRef = ownerRef;
+                const uint8_t otype = entityTypeOf(ownerEnt);
+                if (otype == 2 || otype == 4) {
+                    if (!handleOf(game, ownerEnt, kFind, &out[found].owner) && otype == 4 && made < allowance) {
+                        if (handleOf(game, ownerEnt, kMake, &out[found].owner)) made++, g_made++;
+                    }
+                    if (otype == 4) parentsToEmit.push_back(ownerEnt);
+                }
+            }
+            found++;
+            if (isNew) made++, g_made++;
+            continue;
+        }
+
+        const float dx = at[0] - before.x, dy = at[1] - before.y, dz = at[2] - before.z;
+        const bool posMoved = dx * dx + dy * dy + dz * dz >= 0.015f * 0.015f;
+        const bool rotMoved = basisTurned(before.mat, mat);
+        const bool brokeMore = broken > before.broken;
+        const bool unmounted = before.on != nullptr;
+        if (!unmounted && !brokeMore && !posMoved && !rotMoved) continue;
+        bool isNew = false;
+        if (!one(game, item, VH_WORLD_OBJECTS, here, radius, made < allowance, &out[found].e, &isNew)) {
+            last[i] = before;  // no handle to spare this time: still moved next time
+            continue;
+        }
+        out[found].before = Vector3{before.x, before.y, before.z};
+        out[found].beforeRot = eulerFromMatrix(before.mat);
+        out[found].born = isFrag ? before.born : (before.born >= 0 ? before.born : -1.0);
+        out[found].broken = before.broken;
+        out[found].mount = {};
+        out[found].isFragment = isFrag;
+        out[found].owner = Entity{};
+        out[found].ownerRef = kNoRef;
+        if (isFrag) {
+            uint32_t ownerRef = kNoRef;
+            uint8_t* ownerEnt = fragParentOf(game, item, canResolve, &ownerRef);
+            out[found].ownerRef = ownerRef;
+            const uint8_t otype = entityTypeOf(ownerEnt);
+            if (otype == 2 || otype == 4) {
+                if (!handleOf(game, ownerEnt, kFind, &out[found].owner) && otype == 4 && made < allowance) {
+                    if (handleOf(game, ownerEnt, kMake, &out[found].owner)) made++, g_made++;
+                }
+                if (otype == 4) parentsToEmit.push_back(ownerEnt);
+            }
+        }
+        // The handle comes from the slot the holder still has: if it is gone, there is nothing to hang on again.
+        if (before.on && followed && handleOf(game, before.on, kFind, &out[found].mount.on)) {
+            out[found].mount.pos = before.mount.pos, out[found].mount.rot = before.mount.rot;
+        }
+        found++;
+        if (isNew) made++, g_made++;
+    }
+    // Ensure any stationary CObject parent (e.g., rooted sign stump) whose fragment just broke off is tracked too.
+    for (uint8_t* ownerEnt : parentsToEmit) {
+        if (found >= cap) break;
+        if (ownerEnt < pool.items) continue;
+        const size_t diff = static_cast<size_t>(ownerEnt - pool.items);
+        if (diff % pool.stride != 0) continue;
+        const uint32_t idx = static_cast<uint32_t>(diff / pool.stride);
+        if (idx >= pool.capacity) continue;
+        uint32_t flags = 0;
+        if (!flagsOf(pool, idx, &flags) || (flags & pool.mask) != pool.mask) continue;
+        Entity pe{};
+        if (!handleOf(game, ownerEnt, kFind, &pe)) {
+            if (made >= allowance || !handleOf(game, ownerEnt, kMake, &pe)) continue;
+            made++, g_made++;
+        }
+        bool dup = false;
+        for (int k = 0; k < found; k++) if (out[k].e == pe) { dup = true; break; }
+        if (dup) continue;
+        alignas(16) float at[4] = {};
+        float mat[12] = {};
+        uint16_t broken = 0;
+        bool isFrag = false;
+        if (!looseAt(game, ownerEnt, here, radius * 1.5f, at, mat, &broken, &isFrag)) continue;
+        const bool haveLast = last[idx].near_ && last[idx].slot == flags;
+        out[found].e = pe;
+        out[found].before = haveLast ? Vector3{last[idx].x, last[idx].y, last[idx].z} : Vector3{at[0], at[1], at[2]};
+        out[found].beforeRot = eulerFromMatrix(haveLast ? last[idx].mat : mat);
+        out[found].born = -1.0;
+        out[found].broken = 0;  // intact before its piece broke off -> triggers FIX_OBJECT_FRAGMENT on rewind
+        out[found].mount = {};
+        out[found].isFragment = false;
+        out[found].owner = Entity{};
+        out[found].ownerRef = kNoRef;
+        found++;
+    }
+    return found;
+}
+
+static uint8_t* fragGame() {
+    size_t size = 0;
+    auto* g = getGameVersion() == 1794606036 ? static_cast<uint8_t*>(getGameImage(&size)) : nullptr;
+    return g && !memcmp(g + kEntityOf, "\x41\x57\x41\x56\x41\x54\x56\x57\x53\x48\x83\xec\x38", 13) ? g : nullptr;
+}
+
+static int objectBrokenIn(uint8_t* game, const Entity* e) {
+    __try {
+        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+        if (!item || item[0x30] != 4) return 0;
+        return static_cast<int>(fragBrokenCount(item));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+int objectBrokenCount(const Entity& e) {
+    static uint8_t* game = fragGame();
+    return game ? objectBrokenIn(game, &e) : -1;
+}
+
+static void resetSkeletonIn(uint8_t* game, uint8_t* ent) {
+    __try {
+        uint8_t* skel = reinterpret_cast<uint8_t* (*)(void*)>(game + kFragSkeleton)(ent);
+        if (skel) reinterpret_cast<void (*)(void*)>(game + kResetSkeleton)(skel);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+static void resetObjectSkeletonIn(uint8_t* game, const Entity* e) {
+    __try {
+        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+        if (item && item[0x30] == 4) resetSkeletonIn(game, item);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void resetObjectSkeleton(const Entity& e) {
+    static uint8_t* game = fragGame();
+    if (game && hasFragFixFns(game)) resetObjectSkeletonIn(game, &e);
+}
+
+static bool fixEntityByRefIn(uint8_t* game, uint32_t packedRef) {
+    __try {
+        uint8_t* ent = reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kResolveRef)(packedRef);
+        if (!ent || !(ent[0xB0] & 0x10)) return false;
+        if (fragBrokenCount(ent) == 0) return false;
+        reinterpret_cast<void (*)(void*)>(game + kFixFrag)(ent);
+        resetSkeletonIn(game, ent);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool fixEntityByRef(uint32_t packedRef) {
+    if ((packedRef & kNoRef) == kNoRef) return false;
+    static uint8_t* game = fragGame();
+    if (!game || !hasFragRefFns(game) || !hasFragFixFns(game)) return false;
+    return fixEntityByRefIn(game, packedRef);
+}
+
+static uint8_t* projectileEntity(uint8_t* item) {
+    __try {
+        const uintptr_t raw = *reinterpret_cast<uintptr_t*>(item + 8) & ~uintptr_t(0xF);
+        return reinterpret_cast<uint8_t*>(raw);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+int projectiles(const Vector3& here, float radius, Entity* out, int cap) {
+    size_t size = 0;
+    if (getGameVersion() != 1794606036 || cap <= 0) return 0;
+    auto* game = static_cast<uint8_t*>(getGameImage(&size));
+    if (!game || size <= kProjectilePool + 8 || memcmp(game + kHandleOf, "\x41\x56\x56\x57\x53\x48\x83\xec\x38", 9) ||
+        memcmp(game + kProjectilePoolRef, "\x48\x8b\x05\xfb\x25\x44\x07\x31\xdb\x48", 10))
+        return 0;
+    Pool pool{};
+    if (!readPoolAt(game, kProjectilePool, &pool)) return 0;
+    const float radiusSq = radius * radius;
+    const int allowance = makeAllowance(game);
+    int found = 0, made = 0;
+    for (uint32_t i = 0; i < pool.capacity && found < cap; i++) {
+        uint32_t flags = 0;
+        if (!flagsOf(pool, i, &flags) || (flags & pool.mask) != pool.mask) continue;
+        uint8_t* ent = projectileEntity(pool.items + static_cast<size_t>(i) * pool.stride);
+        if (!ent) continue;
+        float d2 = 0;
+        if (!placeOf(game, ent, VH_WORLD_OBJECTS, here, radiusSq, &d2)) continue;
+        Entity e;
+        if (handleOf(game, ent, kFind, &e)) {
+            out[found++] = e;
+        } else if (made < allowance && handleOf(game, ent, kMake, &e)) {
+            out[found++] = e;
+            made++, g_made++;
+        }
+    }
+    return found;
+}
+
+bool install(HMODULE module) {
+    size_t size = 0;
+    if (getGameVersion() != 1794606036) return false;
+    auto* game = static_cast<uint8_t*>(getGameImage(&size));
+    if (!game || size <= kBulletCount + 8) return false;
+    return hookInstall(module, game + kBulletDtor, reinterpret_cast<void*>(&onBulletDtor),
+                       reinterpret_cast<void**>(&g_bulletDtor),
+                       "\x41\x56\x56\x57\x53\x48\x83\xec\x28\x48\x89\xce", 12) > 0;
+}
+
+static int readBulletsGuarded(uint8_t* game, const Vector3& here, float radiusSq, BulletSeg* out, int cap) {
+    __try {
+        int count = *reinterpret_cast<int*>(game + kBulletCount);
+        if (count <= 0) return 0;
+        if (count > 256) count = 256;
+        uint8_t** list = reinterpret_cast<uint8_t**>(game + kBulletList);
+        int found = 0;
+        for (int i = 0; i < count && found < cap; i++) {
+            BulletSeg tmp[16];
+            const int n = extractBulletSegs(list[i], tmp, 16);
+            for (int r = 0; r < n && found < cap; r++) {
+                const float dx = tmp[r].start.x - here.x, dy = tmp[r].start.y - here.y, dz = tmp[r].start.z - here.z;
+                if (dx * dx + dy * dy + dz * dz <= radiusSq) out[found++] = tmp[r];
+            }
+        }
+        return found;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+int bullets(const Vector3& here, float radius, BulletSeg* out, int cap) {
+    if (cap <= 0) return 0;
+    const float radiusSq = radius * radius;
+    int found = 0;
+    {
+        std::vector<BulletSeg> drained;
+        {
+            std::lock_guard<std::mutex> lock(g_bulletLock);
+            drained.swap(g_capturedBullets);
+        }
+        for (const BulletSeg& seg : drained) {
+            if (found >= cap) break;
+            const float dx = seg.start.x - here.x, dy = seg.start.y - here.y, dz = seg.start.z - here.z;
+            if (dx * dx + dy * dy + dz * dz <= radiusSq) out[found++] = seg;
+        }
+    }
+    size_t size = 0;
+    if (getGameVersion() != 1794606036 || found >= cap) return found;
+    auto* game = static_cast<uint8_t*>(getGameImage(&size));
+    if (!game || size <= kBulletCount + 8 || memcmp(game + kBulletRef, "\x48\x63\x05\xda\xa4\x04\x07\x48\x85\xc0", 10))
+        return found;
+    return found + readBulletsGuarded(game, here, radiusSq, out + found, cap - found);
+}
+
+static uint8_t* railGame() {
+    size_t size = 0;
+    auto* g = getGameVersion() == 1794606036 ? static_cast<uint8_t*>(getGameImage(&size)) : nullptr;
+    return g && !memcmp(g + kTrainOf, "\x89\xc8\x25\x00\x00\x3e\x00\x3d", 8) && !memcmp(g + kEntityOf, "\x41\x57\x41\x56\x41\x54\x56\x57\x53\x48\x83\xec\x38", 13) ? g : nullptr;
+}
+
+static float* railSpeedIn(uint8_t* game, const Entity* e) {
+    __try {
+        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+        if (!item || item[0x30] != 2 || item[kVehicleType] < 12 || item[kVehicleType] > 14) return nullptr;  // engine, carriage, tram
+        auto* train = reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kTrainOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+        return train ? reinterpret_cast<float*>(train + kSpeeds) : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+float* railSpeed(const Entity& e) {
+    static uint8_t* game = railGame();
+    return game ? railSpeedIn(game, &e) : nullptr;
+}
+
+static bool engineIn(uint8_t* game, const Entity* e) {
+    __try {
+        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+        if (!item || item[0x30] != 2) return false;
+        auto* engine = reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kEngineOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+        return engine && engine[0x10] & (4 | 8);  // starting, running
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+static bool driveableIn(uint8_t* game, const Entity* e) {
+    __try {
+        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+        return item && item[0x30] == 2 && reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kDriveableOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+static uint8_t* engineGame() {
+    size_t size = 0;
+    auto* g = getGameVersion() == 1794606036 ? static_cast<uint8_t*>(getGameImage(&size)) : nullptr;
+    return g && !memcmp(g + kEngineOf, "\x89\xc8\x25\x00\x00\x3e\x00\x3d\x00\x00\x04\x00", 12) &&
+                   !memcmp(g + kDriveableOf, "\xb8\x11\x05\x00\x00", 5) &&
+                   !memcmp(g + kEntityOf, "\x41\x57\x41\x56\x41\x54\x56\x57\x53\x48\x83\xec\x38", 13)
+               ? g
+               : nullptr;
+}
+
+bool engineOn(const Entity& e) {
+    static uint8_t* game = engineGame();
+    return game && engineIn(game, &e);
+}
+
+bool hasDriveable(const Entity& e) {
+    static uint8_t* game = engineGame();
+    return game && driveableIn(game, &e);
+}
+
+static uint8_t* wheelGame() {
+    size_t size = 0;
+    auto* g = getGameVersion() == 1794606036 ? static_cast<uint8_t*>(getGameImage(&size)) : nullptr;
+    return g && !memcmp(g + kWheelComp, "\x89\xc8\x25\x00\x00\x3e\x00\x3d\x00\x00\x04\x00", 12) &&
+                   !memcmp(g + kEntityOf, "\x41\x57\x41\x56\x41\x54\x56\x57\x53\x48\x83\xec\x38", 13)
+               ? g
+               : nullptr;
+}
+
+static uint8_t* wheelCompOf(uint8_t* game, const Entity* e) {
+    auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+    if (!item || item[0x30] != 2) return nullptr;
+    return reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kWheelComp)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+}
+
+static int readWheelsGuarded(uint8_t* game, const Entity* e, WheelState* out, int cap) {
+    __try {
+        uint8_t* wc = wheelCompOf(game, e);
+        if (!wc) return 0;
+        const int n = *reinterpret_cast<int*>(wc + kWheelCountOff);
+        uint8_t** arr = *reinterpret_cast<uint8_t***>(wc + kWheelArrayOff);
+        if (n <= 0 || n > 16 || !arr) return 0;
+        const int take = std::min(n, cap);
+        for (int i = 0; i < take; i++) {
+            uint8_t* w = arr[i];
+            if (!w) return 0;
+            const float spin = *reinterpret_cast<const float*>(w + kWheelSpinOff);
+            const float speed = *reinterpret_cast<const float*>(w + kWheelSpeedOff);
+            if (!std::isfinite(spin) || !std::isfinite(speed)) return 0;
+            out[i] = {spin, speed};
+        }
+        return take;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+static void writeWheelsGuarded(uint8_t* game, const Entity* e, const WheelState* in, int count, bool writeSpeed) {
+    __try {
+        uint8_t* wc = wheelCompOf(game, e);
+        if (!wc) return;
+        const int n = *reinterpret_cast<int*>(wc + kWheelCountOff);
+        uint8_t** arr = *reinterpret_cast<uint8_t***>(wc + kWheelArrayOff);
+        if (n <= 0 || n > 16 || !arr) return;
+        const int take = std::min(n, count);
+        for (int i = 0; i < take; i++) {
+            uint8_t* w = arr[i];
+            if (!w) continue;
+            *reinterpret_cast<float*>(w + kWheelSpinOff) = in[i].spin;
+            if (writeSpeed) *reinterpret_cast<float*>(w + kWheelSpeedOff) = in[i].speed;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+int readWheels(const Entity& e, WheelState* out, int cap) {
+    static uint8_t* game = wheelGame();
+    return game && out && cap > 0 ? readWheelsGuarded(game, &e, out, cap) : 0;
+}
+
+void writeWheels(const Entity& e, const WheelState* in, int count, bool writeSpeed) {
+    static uint8_t* game = wheelGame();
+    if (game && in && count > 0) writeWheelsGuarded(game, &e, in, count, writeSpeed);
+}
+
+bool handlePool(int* used, int* capacity) {
+    size_t size = 0;
+    if (getGameVersion() != 1794606036) return false;
+    auto* game = static_cast<uint8_t*>(getGameImage(&size));
+    Pool hp{};
+    if (!readHandlePool(game, &hp)) return false;
+    if (used) *used = static_cast<int>(hp.used);
+    if (capacity) *capacity = static_cast<int>(hp.capacity);
+    return true;
+}
+
+int handlesMade() { return g_made; }
+
+}  // namespace world

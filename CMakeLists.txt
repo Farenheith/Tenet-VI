@@ -1,0 +1,65 @@
+cmake_minimum_required(VERSION 3.21)
+project(Rewind CXX)
+
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "ViceHook plugins are x64 only")
+endif()
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")  # no VC++ redist needed
+
+# The SDK folder of a ViceHook release zip. Point this at a newer one to build against it.
+set(VICEHOOK_SDK "${CMAKE_SOURCE_DIR}/SDK" CACHE PATH "ViceHook SDK folder (inc/ and lib/)")
+
+add_library(Rewind SHARED src/plugin.cpp src/particles.cpp src/poses.cpp src/world.cpp src/explosions.cpp src/audio.cpp src/stats.cpp src/tasks.cpp src/police.cpp src/clothes.cpp)
+set_target_properties(Rewind PROPERTIES SUFFIX ".asi")
+target_include_directories(Rewind PRIVATE "${VICEHOOK_SDK}/inc")
+target_link_libraries(Rewind PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib")
+target_compile_definitions(Rewind PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(Rewind PRIVATE /W4 /WX /utf-8)
+
+# vhsim, the plugin simulator, in build/vhsim: it runs the plugin with no game (SDK/sim/README.md).
+option(VICEHOOK_SIM "Build vhsim, the plugin simulator" ON)
+if(VICEHOOK_SIM AND EXISTS "${VICEHOOK_SDK}/sim/CMakeLists.txt")
+  add_subdirectory("${VICEHOOK_SDK}/sim" vhsim-build)
+endif()
+
+enable_testing()
+add_executable(timeline_test src/test.cpp)
+target_include_directories(timeline_test PRIVATE "${VICEHOOK_SDK}/inc")
+add_test(NAME timeline COMMAND timeline_test)
+# The whole plugin in a small fake world (SDK/sim/vhsim.cpp): a ped dies and a car is wrecked at 1.5 s, then Page Down.
+add_test(NAME rewind_world COMMAND vhsim $<TARGET_FILE:Rewind> --result PLAYER_PED_ID=7 --result DOES_ENTITY_EXIST=1
+  --result GET_ENTITY_HEALTH=150 --result GET_VEHICLE_ENGINE_HEALTH=1000.0 --result IS_VEHICLE_WINDOW_INTACT=1 --ticks 60 --key 0x22 --ticks 5
+  --expect "revived 1 (still dead 0), fixed 1 (still wrecked 0)" --expect "native ENTITY::FREEZE_ENTITY_POSITION(21, 0, 1)"
+  --expect "native ENTITY::FREEZE_ENTITY_POSITION(21, 0, 0)" --expect "native ENTITY::FREEZE_ENTITY_POSITION(31, 0, 0)"
+  --expect "native ENTITY::SET_ENTITY_INVINCIBLE(7, 0, 0)" --expect-not "RESURRECT_PED(7")
+
+# The test bench: it causes things and measures what a rewind gives back. Not for players.
+add_library(RewindLab SHARED lab/lab.cpp src/world.cpp src/tasks.cpp src/police.cpp src/clothes.cpp)
+set_target_properties(RewindLab PROPERTIES SUFFIX ".asi")
+target_include_directories(RewindLab PRIVATE "${VICEHOOK_SDK}/inc")
+target_link_libraries(RewindLab PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib")
+target_compile_definitions(RewindLab PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(RewindLab PRIVATE /W4 /WX /utf-8)
+add_executable(particles_test src/particles_test.cpp src/particles.cpp)
+target_include_directories(particles_test PRIVATE "${VICEHOOK_SDK}/inc")
+target_compile_definitions(particles_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN VICEHOOK_BUILDING)
+add_test(NAME particles COMMAND particles_test)
+add_executable(poses_test src/poses_test.cpp src/poses.cpp)
+target_include_directories(poses_test PRIVATE "${VICEHOOK_SDK}/inc")
+target_compile_definitions(poses_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN VICEHOOK_BUILDING)
+add_test(NAME poses COMMAND poses_test)
+add_executable(explosions_test src/explosions_test.cpp src/explosions.cpp)
+target_include_directories(explosions_test PRIVATE "${VICEHOOK_SDK}/inc")
+target_compile_definitions(explosions_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN VICEHOOK_BUILDING)
+add_test(NAME explosions COMMAND explosions_test)
+add_executable(audio_test src/audio_test.cpp src/audio.cpp)
+target_include_directories(audio_test PRIVATE "${VICEHOOK_SDK}/inc")
+target_compile_definitions(audio_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN VICEHOOK_BUILDING)
+add_test(NAME audio COMMAND audio_test)
+add_executable(stats_test src/stats_test.cpp src/stats.cpp)
+target_include_directories(stats_test PRIVATE "${VICEHOOK_SDK}/inc")
+target_compile_definitions(stats_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN VICEHOOK_BUILDING)
+add_test(NAME stats COMMAND stats_test)
