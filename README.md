@@ -36,8 +36,8 @@ Rembobine le monde du jeu en temps réel (temps × -1, caméra libre, sans vidé
 | Fumée et feu (CPU) | ✅ Fonctionne | Explosions complètes à l'envers sans saturation du pool d'effets (512). |
 | Explosions (logique, dégâts, secousse caméra) | 🟡 Partiel | Gel/annulation fonctionnels (`fireGuard`) ; lumière au sol non rembobinée. |
 | Étincelles et débris d'explosion (GPU) | ❌ À faire | Calculés sur carte graphique, pas encore capturés. |
-| Réparation des véhicules (carrosserie, pièces, portières, moteur) | 🟡 Partiel | Carrosserie, pare-chocs et débris sans doublons validés ; moteur calé/abîmé après gros crash à affiner. |
-| Objets déplacés et cassés (panneaux, poteaux, poubelles, clôtures) | 🟡 Partiel | Sondage par image, rotation avant choc, lien fragment→parent moteur et squelettes ; certains panneaux/barrières restent à finaliser. |
+| Réparation des véhicules (carrosserie, pièces, portières, moteur) | 🟡 Partiel | Carrosserie, pare-chocs et débris sans doublons validés ; moteur et essence remis après un gros crash. |
+| Objets déplacés et cassés (panneaux, poteaux, poubelles, clôtures) | 🟡 Partiel | Sondage par image, rotation avant choc, lien fragment→parent moteur et squelettes ; banc, panneau STOP, grillage, armoire et poteaux validés en jeu ; autres modèles à confirmer. |
 | Trains à l'envers | 🧪 Codé, non vérifié | Pilotage direct des vitesses sur rail. |
 | Reprise des PNJ et voitures, chargement des véhicules | ✅ Fonctionne | Vraie tâche rendue à chaque PNJ ; chargement rattaché à sa place exacte. |
 | Police (étoiles, tenue, visage, voiture connus, zone) | ✅ Fonctionne | Restaure l'état exact des dossiers de police, y compris après « Alerte levée ». |

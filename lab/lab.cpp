@@ -13,6 +13,7 @@
 //   give            grenades, molotovs and the like, with no end of ammo
 //   train           the nearest train, how far, how fast
 //   god 1|0         the player can't be hurt, rewinds or not
+//   engine          of the car the player sits in: runs or not, health, petrol, speed
 //   drive           into the nearest car with a free wheel
 //   cars M GAP      two cars side by side M metres ahead of the camera (the previous two go), GAP between them
 //   parts R         every loose object within R metres of the first of them, by model, and the two cars
@@ -67,7 +68,7 @@ std::map<Entity, Seen, EntityOrder> look() {
             } else if (kind == VH_WORLD_OBJECTS) {
                 if (ENTITY::IS_ENTITY_ATTACHED(e)) continue;
                 s.object = true, s.broken = OBJECT::HAS_OBJECT_BEEN_BROKEN(e, FALSE);
-            } else s.head = PED::GET_PED_BONE_COORDS(e, 31086, Vector3{0, 0, 0});  // the head
+            } else if (ENTITY::DOES_ENTITY_HAVE_DRAWABLE(e)) s.head = PED::GET_PED_BONE_COORDS(e, 31086, Vector3{0, 0, 0});  // the head
             out[e] = s;
         }
     }
@@ -407,6 +408,10 @@ void main_() {
                 if (s.vehicle && !s.dead && distance(s.pos, here) < nearest && !VEHICLE::GET_PED_IN_VEHICLE_SEAT(e, -1).valid() && VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(e) >= 1) best = e, nearest = distance(s.pos, here);
             if (best.valid()) PED::SET_PED_INTO_VEHICLE(me, best, -1), VEHICLE::SET_VEHICLE_ENGINE_ON(best, TRUE, TRUE, FALSE);
             LOG("drive: %.0f m away", nearest);
+        } else if (word == "engine") {
+            const Entity car = PED::GET_VEHICLE_PED_IS_USING(PLAYER::PLAYER_PED_ID(), FALSE);
+            if (car.valid()) LOG("engine: %s, health %.2f, petrol %.2f, %.1f m/s", world::engineOn(car) ? "on" : "OFF",
+                                 VEHICLE::GET_VEHICLE_ENGINE_HEALTH(car), world::fuel(car), ENTITY::GET_ENTITY_SPEED(car));
         } else if (word == "cars") {
             const Vector3 here = ENTITY::GET_ENTITY_COORDS(me, TRUE), eye = CAM::GET_GAMEPLAY_CAM_COORD();
             const float dx = here.x - eye.x, dy = here.y - eye.y, far_ = std::max(std::sqrt(dx * dx + dy * dy), 0.1f);

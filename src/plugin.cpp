@@ -49,6 +49,7 @@ constexpr double kSlowEase = 0.8;        // when the recording ends while still 
 constexpr float kFire = 15.0f;  // metres around an undone explosion where fires go out
 constexpr float kScorch = 8.0f, kBlood = 2.0f;  // metres around an explosion, and around a body, cleared of marks
 constexpr double kPushSeconds = 0.15;    // after letting go, cars that did not take their speed get it again
+constexpr double kStartSeconds = 1.5;     // after letting go, engines that ran then and stall are started again
 constexpr double kPoliceSeconds = 0.25;  // between two looks at what the police know
 constexpr int kFocus = 1;  // of the special abilities
 constexpr double kPoliceStep = 0.1, kPoliceHold = 1.5;
@@ -126,7 +127,7 @@ std::deque<Loadout> g_loadout;
 std::deque<BulletTrack> g_bullets;
 std::vector<GhostProj> g_ghosts;
 std::vector<BrokenRef> g_brokenRefs;
-int g_staticMended = 0;
+int g_staticMended = 0, g_staticUnseen = 0;
 std::vector<Hash> g_seenAmmoTypes;
 std::vector<Around> g_around;  // sorted closest first
 std::vector<Vector3> g_putOut;  // explosions undone in this rewind
@@ -137,6 +138,9 @@ struct Ease { std::shared_ptr<const Pose> pose; double left, total; };
 std::map<Entity, Ease, EntityOrder> g_easing;  // let go: from the recorded pose to the game's own
 struct Push { Entity e; Vector3 vel; };
 std::vector<Push> g_push;  // cars just let go, until G_PUSHUNTIL
+struct Start { Entity e; float fuel; double again; };
+std::vector<Start> g_starts;  // cars just let go whose engine must run, until G_STARTUNTIL
+double g_startUntil = 0;
 double g_pushUntil = 0;
 std::shared_ptr<const police::Known> g_police;  // what the police knew at the moment let go, held until G_POLICEUNTIL
 double g_policeUntil = 0;
@@ -261,6 +265,7 @@ void readDamage(Entity e, State& s) {
     s.engine = VEHICLE::GET_VEHICLE_ENGINE_HEALTH(e);
     s.body = VEHICLE::GET_VEHICLE_BODY_HEALTH(e);
     s.tank = VEHICLE::GET_VEHICLE_PETROL_TANK_HEALTH(e);
+    s.fuel = world::fuel(e);
     s.dirt = VEHICLE::GET_VEHICLE_DIRT_LEVEL(e);
     s.brokenParts = static_cast<uint16_t>(std::max(0, VEHICLE::GET_VEHICLE_NUM_OF_BROKEN_OFF_PARTS(e)));
     s.loosenParts = VEHICLE::GET_VEHICLE_NUM_OF_BROKEN_LOOSEN_PARTS(e);
@@ -271,9 +276,18 @@ void readDamage(Entity e, State& s) {
     for (int i = 0; i < kWindows; i++) s.windows |= (VEHICLE::IS_VEHICLE_WINDOW_INTACT(e, i) ? 0 : 1) << i;
 }
 
+// A thing without parts of its own (a bench) breaks another way: the game hides it and puts broken pieces in its place.
 uint16_t readObjectBroken(Entity e) {
     const int n = world::objectBrokenCount(e);
-    return n >= 0 ? static_cast<uint16_t>(n) : static_cast<uint16_t>(OBJECT::HAS_OBJECT_BEEN_BROKEN(e, FALSE) != 0);
+    return static_cast<uint16_t>((n >= 0 ? n : OBJECT::HAS_OBJECT_BEEN_BROKEN(e, FALSE) != 0) + !ENTITY::IS_ENTITY_VISIBLE(e));
+}
+
+void mendObject(Entity e) {
+    OBJECT::FIX_OBJECT_FRAGMENT(e);
+    world::resetObjectSkeleton(e);
+    if (ENTITY::IS_ENTITY_VISIBLE(e)) return;
+    world::showBroken(e);
+    ENTITY::SET_ENTITY_COLLISION(e, TRUE, FALSE, FALSE);
 }
 
 State read(Entity e, int kind, float dSq) {
@@ -288,7 +302,7 @@ State read(Entity e, int kind, float dSq) {
     s.health = ENTITY::GET_ENTITY_HEALTH(e);
     s.isObject = kind == VH_WORLD_OBJECTS;
     if (s.isObject) {
-        s.brokenParts = readObjectBroken(e);
+        s.brokenParts = readObjectBroken(e), s.groups = world::objectGroups(e);
         if (dSq <= kPoseRadius * kPoseRadius) s.pose = poses::read(e);
         return s;
     }
@@ -302,7 +316,7 @@ State read(Entity e, int kind, float dSq) {
         const float loosen = VEHICLE::GET_VEHICLE_NUM_OF_BROKEN_LOOSEN_PARTS(e);
         if (before && before->body == body && before->brokenParts == broken && std::fabs(before->loosenParts - loosen) < 0.01f &&
             before->dead == s.dead && std::floor(before->t / kDamageSeconds) == std::floor(s.t / kDamageSeconds)) {
-            s.engine = before->engine, s.body = before->body, s.tank = before->tank, s.dirt = before->dirt;
+            s.engine = before->engine, s.body = before->body, s.tank = before->tank, s.dirt = before->dirt, s.fuel = before->fuel;
             s.brokenParts = before->brokenParts, s.loosenParts = before->loosenParts;
             s.tyres = before->tyres, s.doors = before->doors, s.windows = before->windows;
             std::copy_n(before->switches, kSwitches, s.switches);
@@ -405,12 +419,13 @@ void lookForObjects(const Vector3& here) {
         still.rot = m.beforeRot;
         still.pose = nullptr;  // never copy a post-impact bent skeleton into the pre-impact still state
         still.since = true;
-        still.brokenParts = m.broken;
+        still.brokenParts = m.broken, still.groups = m.groups;
         still.isFragment = m.isFragment;
         still.owner = m.owner;
         if (m.mount.on.valid()) still.mount = m.mount;
         else if (m.isFragment) still.t = std::min(m.born >= 0 ? m.born : g_clock, s.t - 0.01), still.born = true;
-        else if (m.born >= 0) still.t = std::min(m.born, s.t - 0.01), still.born = true;
+        // Come with the street a while ago, it did not come from this hit: it stood there, up to now.
+        else if (m.born >= 0 && g_clock - m.born <= kGone) still.t = std::min(m.born, s.t - 0.01), still.born = true;
         g_timeline.add(e, still);
         g_timeline.add(e, s);
         g_around.insert(g_around.begin(), {e, VH_WORLD_OBJECTS, d2});
@@ -602,6 +617,7 @@ void applyVehicle(Entity e, const State& s, Live& live) {
     }
     for (int i = 0; i < kSwitches; i++) {
         if (live.damage.switches[i] == s.switches[i]) continue;
+        if (i == 0 && s.switches[0]) world::mendEngine(e, s.fuel);
         kSwitch[i].write(e, s.switches[i]);
         live.damage.switches[i] = s.switches[i];
     }
@@ -658,10 +674,9 @@ void applyObject(Entity e, const State& s, Live& live) {
         ENTITY::SET_ENTITY_VISIBLE(e, TRUE);
         live.hidden = false;
     }
-    if (live.damage.brokenParts > s.brokenParts && !live.debris) {
-        OBJECT::FIX_OBJECT_FRAGMENT(e);
-        world::resetObjectSkeleton(e);
-        live.damage.brokenParts = s.brokenParts;
+    if ((live.damage.brokenParts > s.brokenParts || lostGroups(s.groups, live.damage.groups)) && !live.debris) {
+        mendObject(e);
+        live.damage.brokenParts = s.brokenParts, live.damage.groups = s.groups;
         live.repaired = true;
         live.hasApplied = false;
         g_whole.insert(e);  // its pieces go
@@ -685,6 +700,24 @@ void pushOn() {
     for (const Push& p : g_push)
         if (ENTITY::DOES_ENTITY_EXIST(p.e) && ENTITY::GET_ENTITY_SPEED(p.e) < 0.5f * std::hypot(p.vel.x, p.vel.y)) ENTITY::SET_ENTITY_VELOCITY(p.e, p.vel);
     if (g_clock >= g_pushUntil) g_push.clear();
+}
+
+// The crash that was undone can still stall an engine in the frames after: the game counts the damage later.
+void startEngines() {
+    if (g_starts.empty()) return;
+    for (Start& s : g_starts) {
+        if (g_clock < s.again || !ENTITY::DOES_ENTITY_EXIST(s.e) || ENTITY::IS_ENTITY_DEAD(s.e) || world::engineOn(s.e)) continue;
+        s.again = g_clock + 0.2;  // time for the starter
+        world::mendEngine(s.e, s.fuel);
+        VEHICLE::SET_VEHICLE_ENGINE_ON(s.e, TRUE, TRUE, FALSE);
+    }
+    if (g_clock < g_startUntil) return;
+    int stalled = 0;
+    for (const Start& s : g_starts) stalled += ENTITY::DOES_ENTITY_EXIST(s.e) && !world::engineOn(s.e);
+    char line[96];
+    snprintf(line, sizeof(line), "Rewind: %zu engines looked after, %d still stalled", g_starts.size(), stalled);
+    logLine(line);
+    g_starts.clear();
 }
 
 const Moment* momentAt(double cursor) {
@@ -790,6 +823,15 @@ void remove(Entity e) {
     ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&e));
 }
 
+// Its piece is undone, so it is whole again, even if it was too far or too many to be followed itself.
+void mendOwner(Entity owner) {
+    if (!owner.valid() || g_whole.count(owner) || !ENTITY::DOES_ENTITY_EXIST(owner) || ENTITY::IS_ENTITY_A_VEHICLE(owner)) return;
+    mendObject(owner);
+    g_whole.insert(owner);
+    g_staticMended++;
+    g_staticUnseen += !ENTITY::IS_ENTITY_VISIBLE(owner);
+}
+
 void apply(double cursor) {
     const double start = now();
     g_cursor = cursor;
@@ -809,6 +851,7 @@ void apply(double cursor) {
                     continue;
                 }
                 freeze(a.e, a.live, true);
+                if (a.live.debris) mendOwner(a.live.owner);
                 if (!a.live.hidden) {
                     ENTITY::SET_ENTITY_VISIBLE(a.e, FALSE);
                     a.live.hidden = true;
@@ -1002,7 +1045,7 @@ void startRewind() {
     g_whole.clear();
     g_putOut.clear();
     g_active.clear();
-    g_staticMended = 0;
+    g_staticMended = g_staticUnseen = 0;
     for (BrokenRef& br : g_brokenRefs) br.fixed = false;
     clearGhosts();
     stopFalls();
@@ -1011,6 +1054,7 @@ void startRewind() {
     police::forget();
     clothes::forget();
     g_push.clear();
+    g_starts.clear();
     g_rewinding = true;
     audio::startRewind();
     g_applyMs = g_worstApplyMs = 0;
@@ -1045,7 +1089,7 @@ void startRewind() {
                 readDamage(e, a.live.damage);
                 for (int i = 0; i < kDoors; i++) a.live.damage.door[i] = VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO(e, i);
             } else if (back.isObject) {
-                a.live.damage.brokenParts = readObjectBroken(e);
+                a.live.damage.brokenParts = readObjectBroken(e), a.live.damage.groups = world::objectGroups(e);
                 if (!back.isProjectile && track.front().isFragment) {
                     a.live.debris = true;
                     a.live.owner = track.front().owner;
@@ -1118,6 +1162,21 @@ std::string told(const std::shared_ptr<const police::Known>& k) {
     return std::to_string(k->stars) + " stars, searched " + std::to_string(red) + (k->inSight ? ", in sight" : "");
 }
 
+// Which things stay broken though a piece of them was undone, by model: tells what the repair does not reach.
+void tellUnmended(const std::vector<Entity>& undone) {
+    std::set<Entity, EntityOrder> told;
+    for (const Active& a : g_active) {
+        const Entity& owner = a.live.owner;
+        if (!a.live.debris || std::find(undone.begin(), undone.end(), a.e) == undone.end()) continue;
+        if (owner.valid() && (g_whole.count(owner) || !told.insert(owner).second)) continue;
+        const bool there = owner.valid() && ENTITY::DOES_ENTITY_EXIST(owner);
+        char line[128];
+        snprintf(line, sizeof(line), "Rewind: a piece undone, its owner not mended: %s, model %llx, broken %d", owner.valid() ? there ? "there" : "gone" : "of the map (maybe mended, see the count)",
+                 there ? static_cast<unsigned long long>(entityModelKey(owner)) : 0ull, there ? world::objectBrokenCount(owner) : -1);
+        logLine(line);
+    }
+}
+
 bool still(const State& s) { return std::hypot(s.vel.x, s.vel.y, s.vel.z) < 0.05f; }
 
 void finishRewind(double cursor) {
@@ -1158,7 +1217,7 @@ void finishRewind(double cursor) {
     while (g_loadout.size() > 1 && g_loadout.back().t > cursor) g_loadout.pop_back();
     while (!g_bullets.empty() && g_bullets.back().tStart > cursor) g_bullets.pop_back();
     for (BulletTrack& b : g_bullets) b.decalCleared = false;
-    int mended = 0, switched = 0, revived = 0, stillDead = 0, fixed = 0, stillWrecked = 0, unseated = 0, objects = 0;
+    int unseen = 0, mended = 0, switched = 0, revived = 0, stillDead = 0, fixed = 0, stillWrecked = 0, unseated = 0, objects = 0;
     g_easing.clear();
     keepFalls(there, cursor);
     for (const auto& [a, s] : there) {
@@ -1171,10 +1230,16 @@ void finishRewind(double cursor) {
         if (s.isObject) {
             objects++;
             mended += live.repaired;
+            unseen += live.repaired && !ENTITY::IS_ENTITY_VISIBLE(e);
         } else if (s.isVehicle) {
             if (s.rails) setRailSpeed(e, s.railSpeed);
             if (s.wheelCount > 0) world::writeWheels(e, s.wheels, s.wheelCount, true);
             doors += putDoors(e, s, nullptr);
+            if (live.repaired && !s.dead && VEHICLE::GET_VEHICLE_ENGINE_HEALTH(e) < s.engine) VEHICLE::SET_VEHICLE_ENGINE_HEALTH(e, s.engine);
+            if (!s.dead && s.switches[0] && (live.repaired || !world::engineOn(e))) {
+                world::mendEngine(e, s.fuel);
+                g_starts.push_back({e, s.fuel, 0});
+            }
             for (int i = 0; i < kSwitches; i++) {
                 if (s.dead || kSwitch[i].read(e) == s.switches[i]) continue;
                 kSwitch[i].write(e, s.switches[i]);
@@ -1216,6 +1281,8 @@ void finishRewind(double cursor) {
         }
     }
     g_pushUntil = cursor + kPushSeconds;
+    g_startUntil = cursor + kStartSeconds;
+    tellUnmended(removeProj);
     const std::shared_ptr<const police::Known> policeBefore = g_moments.empty() ? nullptr : g_moments.back().police;
     const std::shared_ptr<const clothes::Look> clothesBefore = g_moments.empty() ? nullptr : g_moments.back().clothes;
     while (g_moments.size() > 1 && g_moments.back().t > cursor) g_moments.pop_back();
@@ -1237,8 +1304,8 @@ void finishRewind(double cursor) {
     snprintf(line, sizeof(line), "Rewind: end, %.1f s back, revived %d (still dead %d), fixed %d (still wrecked %d), not back in their seat %d, poses %d of %d (remapped %d, other %d, wheels %d), stats undone %d, audio %d Hz %dch in %d streams (%.1f s left, %d cb), apply %.2f ms (worst %.2f), fireGuard %d",
              g_clock - cursor, revived, stillDead, fixed, stillWrecked, unseated, bones.applied, bones.passes, bones.remapped, bones.otherLayout, bones.wheeled, statsUndone, snd.sampleRate, snd.channels, snd.streams, snd.secondsRecorded, snd.callbacks, g_applyMs, g_worstApplyMs, explosions::crashesAvoided());
     logLine(line);
-    snprintf(line, sizeof(line), "Rewind: police %s -> %s, %d peds given their task back (%d tasks kept), %d doors and %d switches put back, %d objects mended, %d pieces of cargo back on, %d cars not come yet%s",
-             told(policeBefore).c_str(), told(g_police).c_str(), sent, tasks::held(), doors, switched, mended + g_staticMended, mounted, notYet, g_clothes != clothesBefore ? ", dressed as then" : "");
+    snprintf(line, sizeof(line), "Rewind: police %s -> %s, %d peds given their task back (%d tasks kept), %d doors and %d switches put back, %d objects mended (%d still hidden), %d pieces of cargo back on, %d cars not come yet%s",
+             told(policeBefore).c_str(), told(g_police).c_str(), sent, tasks::held(), doors, switched, mended + g_staticMended, unseen + g_staticUnseen, mounted, notYet, g_clothes != clothesBefore ? ", dressed as then" : "");
     logLine(line);
     g_active.clear();
     g_around.clear();
@@ -1327,6 +1394,7 @@ void scriptMain() {
             g_brokenRefs.clear();
             g_moments.clear();
             g_policeUntil = 0;
+            g_starts.clear();
             g_clothes = nullptr;
             clothes::forget();
             g_loadout.clear();
@@ -1348,6 +1416,7 @@ void scriptMain() {
             ease(dt);
             playFalls();
             pushOn();
+            startEngines();
             if (g_clock < g_policeUntil) goPolice(g_police);
             if (g_clothes && clothes::goTo(g_player, *g_clothes, now())) g_clothes = nullptr;
             poses::show();

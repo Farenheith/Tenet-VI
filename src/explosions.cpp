@@ -27,6 +27,7 @@ struct Known {
     double born, seen;
     int first, left;    // milliseconds to live, at birth and now
     bool undone;
+    int frame;  // of the rewind, when the game last updated it
 };
 struct Birth {
     double t;
@@ -44,6 +45,7 @@ std::deque<Birth> g_births;
 std::atomic<int> g_crashesAvoided{0};
 double g_now = 0;
 bool g_rewinding = false;
+int g_frame = 0;  // counts while rewinding, when g_now stands still
 
 int& left(uint8_t* explosion) { return *reinterpret_cast<int*>(explosion + kLeft); }
 
@@ -87,13 +89,14 @@ void onUpdate(uint8_t* explosion, float dt, uint32_t index) {
         Known& k = it->second;
         bool isNew = false;
         // The memory of a finished explosion is used again for the next one.
-        if (added || (!k.undone && (left(explosion) > k.left || g_now - k.seen > 0.5))) k = {g_now, g_now, left(explosion), left(explosion), false}, isNew = true;
+        if (added || (!k.undone && (left(explosion) > k.left || g_now - k.seen > 0.5))) k = {g_now, g_now, left(explosion), left(explosion), false, g_frame}, isNew = true;
         if (isNew && !g_rewinding) {
             const auto* p = reinterpret_cast<const float*>(explosion + kPlace);
             g_births.push_back({g_now, Vector3{p[0], p[1], p[2]}});
             while (g_births.front().t < g_now - 16) g_births.pop_front();
         }
         k.seen = g_now;
+        k.frame = g_frame;
         if (g_rewinding) return;
         if (k.undone) {
             explosion[kOver] = 1;
@@ -128,6 +131,7 @@ void clock(double now) {
 
 void rewind() {
     std::lock_guard<std::mutex> lock(g_lock);
+    g_frame += g_rewinding ? 1 : 10;  // what was updated before the rewind only is out of date at once
     g_rewinding = true;
 }
 
@@ -145,7 +149,7 @@ int resume(double target) {
     int undone = 0;
     for (auto it = g_known.begin(); it != g_known.end();) {
         Known& k = it->second;
-        if (g_now - k.seen > 0.5) {  // finished before the rewind: its memory may be gone
+        if (g_frame - k.frame > 2) {  // the game updates it no more: its memory may be gone
             it = g_known.erase(it);
             continue;
         }

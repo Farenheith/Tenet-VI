@@ -23,8 +23,17 @@ constexpr size_t kAttachOf = 0x4DE6250, kHandleOf = 0x2A6520, kPlaceOf = 0x3501B
 // kEntityOf: any entity from its handle. The one next to the bone natives, 0x526E340, only knows peds.
 constexpr size_t kEntityOf = 0x4372D0, kTrainOf = 0x5EF460, kWheelComp = 0x515D910, kVehicleType = 0xFA, kSpeeds = 0x1A4;
 constexpr size_t kEngineOf = 0x50572A0, kDriveableOf = 0xF7490;
+// In the engine component: tanks (0x14 each: capacity, level) and engines (0x120 each). 0x479BEB0 sets an engine's dead flag
+// when its damage is full, and clears it on a later update; 0xE8C730 refuses a start while all are dead or the tanks empty.
+constexpr size_t kTankCount = 0xC4, kTanks = 0xC8, kTankSize = 0x14, kEngineCount = 0xEC, kEngines = 0xF0, kEngineSize = 0x120, kEngineDead = 0xED;
 constexpr size_t kObjPhysComp = 0x4DD11E0, kResolveRef = 0x4DE7C70;
 constexpr size_t kFixFrag = 0x2BF83F0, kFragSkeleton = 0x51E6CF0, kResetSkeleton = 0x12F6B30;
+// An entity shows when nothing hides it. What hides it (2: the scripts, others: breaking, cutscenes...) are the clear bits of a
+// mask in an extension that is only there meanwhile; the setter is virtual: (entity, reason, visible, networked).
+constexpr size_t kExtensionsOf = 0x4E3BFA0, kFindExtension = 0x4E8F430, kHiddenId = 0x92AB4D4, kHiddenMask = 0x8, kSetVisible = 0x1E0;
+constexpr size_t kMaskRead = 0xB19CD9;
+// Object flags (+0xB0): made of parts, and no longer drawn as it was made (since a hit moved its bones).
+constexpr uint32_t kPosed = 0x01000010;
 constexpr uint32_t kNoRef = 0x1FFFFu;
 constexpr size_t kWheelCountOff = 0x94, kWheelArrayOff = 0x98;
 constexpr size_t kWheelSpeedOff = 0x14, kWheelSpinOff = 0x1280;
@@ -208,6 +217,7 @@ struct Place {
     uint32_t slot = 0;  // the slot's flags, which change when it is used again
     bool near_ = false;
     uint16_t broken = 0;
+    int16_t groups = -1;
     float x = 0, y = 0, z = 0;
     float mat[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     double born = -1;
@@ -244,6 +254,53 @@ static uint16_t fragBrokenCount(uint8_t* item) {
     }
 }
 
+// How many groups of parts it still has, -1 when unknown. A sign knocked off its post has a shorter list, none marked missing;
+// some things lack a few from the start, so only a drop means anything.
+static int16_t fragGroups(uint8_t* item) {
+    __try {
+        if (!(item[0xB0] & 0x10)) return -1;
+        uint8_t* fragInst = *reinterpret_cast<uint8_t**>(item + 0x38);
+        uint8_t* cache = fragInst ? *reinterpret_cast<uint8_t**>(fragInst + 0x170) : nullptr;
+        return cache ? *reinterpret_cast<const int16_t*>(cache + 0x154) : -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+static bool hasFragFixFns(uint8_t* game);
+
+// Is it bent on its foot (a phone booth, a sign), away from the pose it was made in? Nothing is missing then. Read as kResetSkeleton
+// does: the skeleton's N bones (+0x1D8) hold 48 bytes each, then as much again, then which bone each of its models' bones is.
+static bool bentIn(uint8_t* game, uint8_t* item) {
+    __try {
+        if ((*reinterpret_cast<uint32_t*>(item + 0xB0) & kPosed) != kPosed) return false;
+        uint8_t* skel = reinterpret_cast<uint8_t* (*)(void*)>(game + kFragSkeleton)(item);
+        if (!skel) return false;
+        const int models = *reinterpret_cast<int*>(skel + 0x14), bones = *reinterpret_cast<int*>(skel + 0x1D8);
+        const uint8_t* now = *reinterpret_cast<uint8_t**>(skel);
+        if (!now || models <= 0 || models > 8 || bones <= 0 || bones > 128) return false;
+        const int16_t* which = reinterpret_cast<const int16_t*>(now + static_cast<size_t>(bones) * 96 + 0x30);
+        for (int i = 0; i < models; i++) {
+            const uint8_t* model = *reinterpret_cast<uint8_t**>(skel + 0x18 + static_cast<size_t>(i) * 8);
+            const int count = *reinterpret_cast<const uint16_t*>(model + 0x6C);
+            const uint8_t* made = *reinterpret_cast<uint8_t* const*>(model + 0x28);
+            for (int k = 0; k < count; k++, which++, made += 0x50) {
+                if (*which < 0 || *which >= bones) continue;
+                const float *a = reinterpret_cast<const float*>(now + *which * 48), *b = reinterpret_cast<const float*>(made);
+                for (int c = 0; c < 12; c++) if (std::fabs(a[c] - b[c]) > 0.03f) return true;
+            }
+        }
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+static bool bent(uint8_t* game, uint8_t* item) {
+    static const bool known = hasFragFixFns(game);
+    return known && bentIn(game, item);
+}
+
 // Where the object in ITEM is (world pos + 3x4 orientation basis), if it is a loose one near HERE,
 // its exact broken-part count, and whether it is an engine-spawned broken fragment piece (+0x101 & 0x40).
 static bool looseAt(uint8_t* game, uint8_t* item, const Vector3& here, float radius, float* place, float* mat, uint16_t* broken, bool* isFrag) {
@@ -253,7 +310,7 @@ static bool looseAt(uint8_t* game, uint8_t* item, const Vector3& here, float rad
         const float x = place[0] - here.x, y = place[1] - here.y, z = place[2] - here.z;
         if (!(x * x + y * y + z * z <= radius * radius)) return false;
         memcpy(mat, item + 0x40, 48);
-        *broken = fragBrokenCount(item);
+        *broken = fragBrokenCount(item) + bent(game, item);
         *isFrag = (item[0x101] & 0x40) != 0;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -349,6 +406,8 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
         cur.slot = flags;
         cur.near_ = near_;
         cur.broken = broken;
+        cur.groups = near_ ? fragGroups(item) : -1;
+        if (cur.groups < 0 && before.slot == flags) cur.groups = before.groups;  // unknown for a moment while it breaks
         cur.x = at[0], cur.y = at[1], cur.z = at[2];
         memcpy(cur.mat, mat, sizeof(mat));
         cur.born = before.slot == flags ? before.born : (followed ? clock : -1.0);
@@ -374,6 +433,7 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
             out[found].beforeRot = eulerFromMatrix(mat);
             out[found].born = isFrag ? clock : -1.0;
             out[found].broken = isFrag ? broken : 0;  // a newborn map prop that broke on impact was intact right before
+            out[found].groups = -1;
             out[found].mount = {};
             out[found].isFragment = isFrag;
             out[found].owner = Entity{};
@@ -398,7 +458,7 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
         const float dx = at[0] - before.x, dy = at[1] - before.y, dz = at[2] - before.z;
         const bool posMoved = dx * dx + dy * dy + dz * dz >= 0.015f * 0.015f;
         const bool rotMoved = basisTurned(before.mat, mat);
-        const bool brokeMore = broken > before.broken;
+        const bool brokeMore = broken > before.broken || lostGroups(before.groups, last[i].groups);
         const bool unmounted = before.on != nullptr;
         if (!unmounted && !brokeMore && !posMoved && !rotMoved) continue;
         bool isNew = false;
@@ -410,6 +470,7 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
         out[found].beforeRot = eulerFromMatrix(before.mat);
         out[found].born = isFrag ? before.born : (before.born >= 0 ? before.born : -1.0);
         out[found].broken = before.broken;
+        out[found].groups = before.groups;
         out[found].mount = {};
         out[found].isFragment = isFrag;
         out[found].owner = Entity{};
@@ -462,6 +523,7 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
         out[found].beforeRot = eulerFromMatrix(haveLast ? last[idx].mat : mat);
         out[found].born = -1.0;
         out[found].broken = 0;  // intact before its piece broke off -> triggers FIX_OBJECT_FRAGMENT on rewind
+        out[found].groups = -1;
         out[found].mount = {};
         out[found].isFragment = false;
         out[found].owner = Entity{};
@@ -481,10 +543,24 @@ static int objectBrokenIn(uint8_t* game, const Entity* e) {
     __try {
         auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
         if (!item || item[0x30] != 4) return 0;
-        return static_cast<int>(fragBrokenCount(item));
+        return static_cast<int>(fragBrokenCount(item) + bent(game, item));
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
+}
+
+static int16_t objectGroupsIn(uint8_t* game, const Entity* e) {
+    __try {
+        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+        return item && item[0x30] == 4 ? fragGroups(item) : -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+int16_t objectGroups(const Entity& e) {
+    static uint8_t* game = fragGame();
+    return game ? objectGroupsIn(game, &e) : -1;
 }
 
 int objectBrokenCount(const Entity& e) {
@@ -506,6 +582,27 @@ static void resetObjectSkeletonIn(uint8_t* game, const Entity* e) {
         if (item && item[0x30] == 4) resetSkeletonIn(game, item);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+}
+
+static void showBrokenIn(uint8_t* game, const Entity* e) {
+    __try {
+        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+        if (!item || item[0x30] != 4) return;
+        void* all = reinterpret_cast<void* (*)(uint8_t*)>(game + kExtensionsOf)(item);
+        auto* hidden = reinterpret_cast<uint8_t* (*)(void*, uint32_t)>(game + kFindExtension)(all, *reinterpret_cast<uint32_t*>(game + kHiddenId));
+        if (!hidden) return;
+        const uint32_t mask = *reinterpret_cast<uint32_t*>(hidden + kHiddenMask);  // the last reason lifted frees the extension
+        const auto set = *reinterpret_cast<void (**)(uint8_t*, int, bool, bool)>(*reinterpret_cast<uint8_t**>(item) + kSetVisible);
+        for (int reason = 0; reason < 32; reason++)
+            if (!(mask >> reason & 1)) set(item, reason, true, false);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void showBroken(const Entity& e) {
+    static uint8_t* game = fragGame();
+    // Where the setter itself gets the mask: the bytes hold kExtensionsOf, kHiddenId and kFindExtension.
+    if (game && !memcmp(game + kMaskRead, "\xe8\xc2\x22\x32\x04\x8b\x15\xf0\x17\x79\x08\x48\x89\xc1\xe8\x44\x57\x37\x04", 19)) showBrokenIn(game, &e);
 }
 
 void resetObjectSkeleton(const Entity& e) {
@@ -649,12 +746,50 @@ float* railSpeed(const Entity& e) {
     return game ? railSpeedIn(game, &e) : nullptr;
 }
 
+static uint8_t* engineCompOf(uint8_t* game, const Entity* e) {
+    auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+    if (!item || item[0x30] != 2) return nullptr;
+    return reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kEngineOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+}
+
+static float fuelIn(uint8_t* game, const Entity* e) {
+    __try {
+        uint8_t* c = engineCompOf(game, e);
+        if (!c) return -1;
+        const uint32_t n = *reinterpret_cast<uint32_t*>(c + kTankCount);
+        const uint8_t* tanks = *reinterpret_cast<uint8_t**>(c + kTanks);
+        if (!n || n > 8 || !tanks) return -1;
+        float sum = 0;
+        for (uint32_t i = 0; i < n; i++) sum += *reinterpret_cast<const float*>(tanks + i * kTankSize + 4);
+        return std::isfinite(sum) ? sum : -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+static void mendEngineIn(uint8_t* game, const Entity* e, float fuel) {
+    __try {
+        uint8_t* c = engineCompOf(game, e);
+        if (!c) return;
+        const uint32_t engines = *reinterpret_cast<uint32_t*>(c + kEngineCount), tanks = *reinterpret_cast<uint32_t*>(c + kTankCount);
+        uint8_t* engine = *reinterpret_cast<uint8_t**>(c + kEngines);
+        uint8_t* tank = *reinterpret_cast<uint8_t**>(c + kTanks);
+        if (engine && engines <= 8) for (uint32_t i = 0; i < engines; i++) engine[i * kEngineSize + kEngineDead] = 0;
+        if (!tank || tanks > 8) return;
+        float missing = fuel - fuelIn(game, e);
+        for (uint32_t i = 0; i < tanks && missing > 0; i++) {
+            float* t = reinterpret_cast<float*>(tank + i * kTankSize);
+            const float add = std::min(missing, t[0] - t[1]);
+            if (add > 0) t[1] += add, missing -= add;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
 static bool engineIn(uint8_t* game, const Entity* e) {
     __try {
-        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
-        if (!item || item[0x30] != 2) return false;
-        auto* engine = reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kEngineOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
-        return engine && engine[0x10] & (4 | 8);  // starting, running
+        const uint8_t* engine = engineCompOf(game, e);
+        return engine && engine[0x10] & (4 | 8);  // 4 is there whenever it is on (seen in game)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -682,6 +817,16 @@ static uint8_t* engineGame() {
 bool engineOn(const Entity& e) {
     static uint8_t* game = engineGame();
     return game && engineIn(game, &e);
+}
+
+float fuel(const Entity& e) {
+    static uint8_t* game = engineGame();
+    return game ? fuelIn(game, &e) : -1;
+}
+
+void mendEngine(const Entity& e, float fuel) {
+    static uint8_t* game = engineGame();
+    if (game) mendEngineIn(game, &e, fuel);
 }
 
 bool hasDriveable(const Entity& e) {

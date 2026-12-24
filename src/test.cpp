@@ -61,6 +61,7 @@ int main() {
     crash.add(a, whole), crash.add(a, broken);
     const auto& hit = crash.tracks().at(a);
     check("a bumper torn off: a piece", Timeline::brokeNear(hit, Vector3{3, 0, 0}, 1.1));
+    check("a shorter list of parts: broken, unknown: not", lostGroups(4, 1) && !lostGroups(4, 6) && !lostGroups(-1, 1) && !lostGroups(4, -1));
     check("too far from the crash: no piece", !Timeline::brokeNear(hit, Vector3{30, 0, 0}, 1.1));
     check("long after the crash: no piece", !Timeline::brokeNear(hit, Vector3{3, 0, 0}, 5));
     State loose = whole;

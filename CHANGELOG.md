@@ -18,9 +18,20 @@ Ce fichier recense **toutes les versions** du mod, du plus récent en haut au pl
 ---
 
 ## v0.7.1 — 2026-12-24
-**Statut :** 🚧 En cours (tests en jeu partiels ; derniers correctifs objets/fragments compilés hors jeu, 7/7 tests)
+**Statut :** 🧪 Publié (moteur et objets cassés testés en jeu ; 7/7 tests hors jeu)
 
 ### Corrections
+- **✅ Testé en jeu — moteur calé après un gros choc annulé (`world.cpp`, `plugin.cpp`, `timeline.h`) :**
+  - Cause : un réservoir percé se vide, et la réparation du jeu ne remet pas l'essence ; un moteur trop abîmé est aussi marqué « hors service ». Dans les deux cas, le jeu refuse de démarrer sans rien dire.
+  - La marque est enlevée et l'essence d'avant remise juste avant de démarrer. Pendant 1,5 s après le relâchement, un moteur qui cale est relancé.
+  - Vérifié : réservoir détruit (l'ancienne version laissait la voiture en panne), puis plusieurs vrais accidents, voiture retournée comprise : moteur allumé, santé 1.00, aucun moteur encore calé.
+- **✅ Testé en jeu — plantage du mod au relâchement (`explosions.cpp`, test ajouté) :** une explosion déjà libérée par le jeu pendant le rembobinage était encore modifiée. Le test échoue sur l'ancien code et passe sur le nouveau ; plus aucune faute sur les rembobinages suivants.
+- **✅ Testé en jeu — objets cassés ou pliés qui ne revenaient pas (`world.cpp`, `plugin.cpp`, `timeline.h`) :**
+  - Objet remplacé par ses morceaux (banc) : le jeu le cache pour une raison que `SET_ENTITY_VISIBLE` n'enlève pas. Toutes les raisons présentes sont levées.
+  - Panneau ou grillage : à la casse, la liste des morceaux raccourcit sans que rien ne soit marqué cassé. Une liste plus courte compte maintenant comme une casse.
+  - Objet plié (armoire électrique, petits poteaux) : rien ne manque, seuls les os ont tourné. Ils sont comparés à leur pose d'origine.
+  - Objet apparu dans la mémoire du mod juste avant le choc : il est considéré comme déjà là avant, sinon il n'était pas réparé.
+  - Vérifié sur photos avant / choc / après : banc, panneau STOP, deux pans de grillage, armoire et poteaux. Pas de preuve nette pour la cabine téléphonique.
 - **🧪 Compilé hors jeu (7/7 tests), PAS encore essayé en jeu — objets, fragments et panneaux qui ne revenaient pas / s'enfonçaient dans le sol (`world.h`, `world.cpp`, `timeline.h`, `plugin.cpp`, `test.cpp`) :**
   - **Rotation d'avant choc enregistrée (`world::movedObjects`, `eulerFromMatrix`) :** avant, seule la position d'avant choc était sauvegardée et la rotation était copiée *après* le choc, ce qui replaçait poteaux, panneaux et poubelles penchés ou couchés dans le sol. La détection se déclenche désormais aussi sur une simple inclinaison (`>= ~1,1°`) même si le pied de l'objet n'a pas bougé de 2 cm.
   - **Sondage des objets à chaque image (au lieu de 10 Hz) + passe dédiée avant les PNJ/véhicules + rayon 80 m :** les objets du décor convertis au choc ou cassés sur la première image ne sont plus manqués entre deux sondages ni privés d'échantillons par la limite de 1 ms quand il y a du monde.

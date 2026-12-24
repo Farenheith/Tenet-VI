@@ -26,6 +26,7 @@ struct Moved {
     double born;
     Mount mount;
     uint16_t broken;
+    int16_t groups;  // groups of parts at the last call, -1 unknown
     bool isFragment;
     Entity owner;
     uint32_t ownerRef;
@@ -34,6 +35,9 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
 
 // Exact broken count (broken flag + missing fragCacheEntry groups) for a tracked object; -1 when build isn't known.
 int objectBrokenCount(const Entity& e);
+int16_t objectGroups(const Entity& e);
+// Shows again a thing the game hid because it broke (SET_ENTITY_VISIBLE only undoes a script's hiding).
+void showBroken(const Entity& e);
 // Resets a fragment object's skeleton bones back to its intact rest pose (call right after FIX_OBJECT_FRAGMENT).
 void resetObjectSkeleton(const Entity& e);
 // Repairs a static non-pool entity (e.g., CBuilding sign/railing) by its packed pool ref (CObjectECS_C0A+0x27C).
@@ -52,8 +56,12 @@ int bullets(const Vector3& here, float radius, BulletSeg* out, int cap);
 // The speed of a train (each carriage has its own), metres a second along its track; null for anything else.
 float* railSpeed(const Entity& e);
 
-// Is its engine running (or being started)? FALSE for anything without one.
+// Is its engine on? FALSE for anything without one.
 bool engineOn(const Entity& e);
+// Petrol left in all its tanks together, -1 without any.
+float fuel(const Entity& e);
+// The game refuses to start an engine it holds for dead (it only looks again later) or without petrol: undoes both.
+void mendEngine(const Entity& e, float fuel);
 // Whether SET_VEHICLE_UNDRIVEABLE may be called: it crashes on a vehicle that has no such component.
 bool hasDriveable(const Entity& e);
 

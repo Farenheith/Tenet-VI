@@ -7,7 +7,7 @@
 #include <cstdlib>
 
 #define CHECK(x) ((x) ? void() : (printf("FAILED line %d: %s\n", __LINE__, #x), exit(1)))
-static uint8_t g_game[16], a[0x1200], b[0x1200], c[0x1200];
+static uint8_t g_game[16], a[0x1200], b[0x1200], c[0x1200], d[0x1200];
 static void (*g_detour)(uint8_t*, float, uint32_t);
 static int g_updates = 0;
 static int& left(uint8_t* e) { return *reinterpret_cast<int*>(e + 0x111C); }
@@ -31,6 +31,9 @@ int main() {
         if (i >= 10) g_detour(b, 0.1f, 1);
     }
     CHECK(left(a) == 1000 && left(b) == 2000);
+    left(d) = 150;
+    g_detour(d, 0.1f, 3);  // over just before the rewind: the game frees it and updates it no more
+    left(d) = 77;
     explosions::rewind();
     const int before = g_updates;
     g_detour(a, 0.1f, 0);
@@ -39,8 +42,9 @@ int main() {
     g_detour(c, 0.1f, 2);
     CHECK(g_updates == before && left(a) == 1000);
     Vector3 marks[4];
-    CHECK(explosions::lit(10.5, marks, 4) == 1 && marks[0].x == 7 && explosions::lit(10.5, marks, 4) == 0);
+    CHECK(explosions::lit(10.5, marks, 4) == 2 && marks[1].x == 7 && explosions::lit(10.5, marks, 4) == 0);
     CHECK(explosions::resume(10.5) == 2);
+    CHECK(left(d) == 77);  // no longer ours to write
     CHECK(left(a) >= 2390 && left(a) <= 2410);
     g_detour(a, 0.1f, 0), g_detour(b, 0.1f, 1), g_detour(c, 0.1f, 2);
     CHECK(!a[0x1128] && b[0x1128] && c[0x1128]);

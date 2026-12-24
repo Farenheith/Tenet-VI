@@ -77,8 +77,10 @@ struct State {
     bool rails = false;                // vehicles: a train, and its speed along the track
     float railSpeed = 0;
     float engine = 0, body = 0, tank = 0, dirt = 0;      // vehicles
+    float fuel = -1;                                     // vehicles: petrol left in all tanks together, -1 unknown
     uint16_t tyres = 0, doors = 0, windows = 0;          // vehicles, a bit for each one that is broken
     uint16_t brokenParts = 0;                            // vehicles: bumpers / hoods / detachable parts broken off; objects: 1 once broken
+    int16_t groups = -1;                                 // objects: groups of parts it still has, -1 unknown
     float loosenParts = 0;                               // vehicles, 1: every part holds firmly, less as they come loose
     uint8_t wheelCount = 0;                              // vehicles: wheels recorded (cars, bikes, bicycles, trucks)
     WheelState wheels[8] = {};
@@ -246,6 +248,9 @@ struct Repair {
     uint16_t fixTyres = 0;                                  // burst since
     uint16_t burstTyres = 0, dropDoors = 0, dropWindows = 0;  // broken before the impact: a whole repair must not mend them
 };
+// Did an object lose parts? -1 (not known, before or now) is no loss.
+inline bool lostGroups(int before, int now) { return now >= 0 && now < before; }
+
 // GTA VI reports vehicle body, engine and petrol tank health in 0..1 (1.0 = intact), while older tests/sims use 0..1000.
 inline Repair repairFor(const State& then, const State& now) {
     Repair r;
@@ -313,7 +318,7 @@ public:
         for (size_t i = 1; i < track.size(); i++) {
             const State &a = track[i - 1], &b = track[i];
             if (b.t < t - 1 || a.t > t + 1) continue;
-            if ((b.brokenParts > a.brokenParts || (b.dead && !a.dead)) && distance(b.pos, at) < 10.0f) return true;
+            if ((b.brokenParts > a.brokenParts || lostGroups(a.groups, b.groups) || (b.dead && !a.dead)) && distance(b.pos, at) < 10.0f) return true;
         }
         return false;
     }
