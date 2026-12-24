@@ -17,6 +17,43 @@ Ce fichier recense **toutes les versions** du mod, du plus récent en haut au pl
 
 ---
 
+## v0.7.4 — 2026-12-24
+**Statut :** ✅ Testé en jeu (panneaux routiers cassés et circulation vérifiés en jeu ; 7/7 tests hors jeu)
+
+### Corrections
+- **Panneau routier qui se téléporte (`world.cpp`, `plugin.cpp`, `timeline.h`, test ajouté) :**
+  - Quand un panneau se casse, le jeu laisse le morceau tombé en « physique seulement » pendant 3 secondes (ou jusqu'à ce qu'il s'éloigne) avant de l'inscrire dans sa file de création d'objets. Le mod se branche désormais sur la mise à jour des fragments (`0x50225D0`), marque immédiatement les morceaux détachés sans objet/ticket/refus et inscrit leur racine dans la file normale du jeu (`0x167C10`) pour qu'ils deviennent de vrais objets dès le choc, sans doublon.
+  - Un objet n'est remis entier que lorsque sa première casse est annulée et que tous ses morceaux sont revenus. Vérifié en jeu : les panneaux routiers percutés reculent désormais fluidement dans l'air au lieu de se téléporter.
+- **Voiture réparée trop tôt (`plugin.cpp`, `timeline.h`, test ajouté) :** une pièce qui se détache après le choc déclenchait la réparation complète. Les bosses partent maintenant au moment du choc qui les a faites.
+- **Voitures et passants qui ne reculaient plus (`plugin.cpp`, `timeline.h`, test ajouté) :** les objets prenaient tout le temps d'enregistrement. Voitures et passants ont maintenant le leur, un objet immobile est regardé moins souvent, et le journal compte ceux qui ont été manqués.
+- **Habits qui bavent (`poses.cpp`, test ajouté) :** le jeu calcule les vêtements à partir de l'image d'animation, pas du squelette affiché. La pose rembobinée y est maintenant écrite aussi, et dans les copies que le jeu en fait. L'emplacement de cette copie a été trouvé grâce aux notes de Kerosene.
+
+---
+
+## v0.7.3 — 2026-12-24
+**Statut :** 🧪 Compilé hors jeu (7/7 tests hors jeu ; rien de cette version n'a encore été vu en jeu)
+
+### Corrections
+- **Voiture réparée qui ne redémarre pas (`world.cpp`, `plugin.cpp`) :** le jeu tient aussi une liste de raisons de ne pas rouler (moteur mort, plus d'essence…), et refuse de démarrer tant qu'il en reste une. Elles sont levées avant chaque essai, et le journal dit lesquelles.
+- **Conducteur qui continue de se faire sortir tout seul (`plugin.cpp`, `timeline.h`) :** au relâchement, sa moitié de l'animation est arrêtée ; il est remis au volant s'il y était à ce moment-là.
+- **Panneau tordu qui se redresse d'un coup (`plugin.cpp`, `timeline.h`) :** la forme enregistrée d'un objet figé est maintenant écrite directement, comme pour les voitures. Un objet qui tourne très vite passe aussi par les positions intermédiaires au lieu de sauter.
+- **Habits qui s'étirent (`poses.cpp`, test ajouté) :** un morceau qui n'a pas d'équivalent dans l'enregistrement suit l'os le plus proche du corps au lieu de rester en arrière.
+
+---
+
+## v0.7.2 — 2026-12-24
+**Statut :** ✅ Testé en jeu (grenade et explosions de types 2 et 3, huit explosions à la fois ; 7/7 tests hors jeu)
+
+### Ajouts
+- **Étincelles et débris d'explosion à l'envers (`particles.cpp`, test ajouté) :** la carte graphique les calculait seule, sans retour possible. Un octet de leur règle choisit entre carte graphique et processeur : ceux des explosions, les étincelles et les braises passent sur le processeur, où ils sont enregistrés comme la fumée. Aspect comparé en photo : identique.
+- **Lumière et brouillard éclairé des explosions à l'envers (`particles.cpp`) :** ce sont des briques des particules, sautées pendant le rembobinage. Le mod les relance avec un temps de 0, comme le jeu le fait en pause.
+
+### Problèmes rencontrés & limites connues
+- Les autres nuages de la carte graphique (certaines flammes, pluie, insectes, éclats de choc) continuent d'avancer.
+- Une grenade utilise environ 1 200 des 5 952 particules du processeur (contre 200). Huit explosions à la fois remplissent la réserve, mais c'était déjà le cas avant : 5 888 contre 5 863.
+
+---
+
 ## v0.7.1 — 2026-12-24
 **Statut :** 🧪 Publié (moteur et objets cassés testés en jeu ; 7/7 tests hors jeu)
 

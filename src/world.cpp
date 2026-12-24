@@ -23,6 +23,9 @@ constexpr size_t kAttachOf = 0x4DE6250, kHandleOf = 0x2A6520, kPlaceOf = 0x3501B
 // kEntityOf: any entity from its handle. The one next to the bone natives, 0x526E340, only knows peds.
 constexpr size_t kEntityOf = 0x4372D0, kTrainOf = 0x5EF460, kWheelComp = 0x515D910, kVehicleType = 0xFA, kSpeeds = 0x1A4;
 constexpr size_t kEngineOf = 0x50572A0, kDriveableOf = 0xF7490;
+// Why a vehicle can't be driven: a bit each, those about to be noted (0xDAFA90 does), the first one, and whether it counts them.
+constexpr size_t kReasons = 0xF74, kReasonsToCome = 0xF78, kFirstReason = 0xF7C, kReasonsKept = 0xF80;
+constexpr uint32_t kNoStart = 0x5FF, kEngineReasons = 0xC, kNoReason = 0xB;
 // In the engine component: tanks (0x14 each: capacity, level) and engines (0x120 each). 0x479BEB0 sets an engine's dead flag
 // when its damage is full, and clears it on a later update; 0xE8C730 refuses a start while all are dead or the tanks empty.
 constexpr size_t kTankCount = 0xC4, kTanks = 0xC8, kTankSize = 0x14, kEngineCount = 0xEC, kEngines = 0xF0, kEngineSize = 0x120, kEngineDead = 0xED;
@@ -669,11 +672,65 @@ int projectiles(const Vector3& here, float radius, Entity* out, int cap) {
     return found;
 }
 
+// A piece that breaks off (a lamp post, a sign) first only exists for the physics: 0x166520 only asks for an object once the piece
+// is far enough (8*R+1 m, or 2*R+1 m for 3 s) and then enqueues the root via 0x167C10 for 0x167C80. Hooking 0x167C80 alone missed
+// pieces that never got enqueued, so hook 0x50225D0 (the per-frame root update called by 0x165F70 right before draining the queue),
+// mark 0x20 on any unrequested, unrefused detached piece, and enqueue its root once so the game creates it cleanly with a ticket.
+constexpr size_t kPieceUpdate = 0x50225D0, kPieceEnqueue = 0x167C10, kFragMgr = 0x9FE6500;
+constexpr size_t kFragMgrQueue = 0x198, kQueueCount = 0x74, kQueueItems = 0x78;
+constexpr size_t kPieceFirst = 0x450, kPieceNext = 0x438, kPieceParent = 0x468, kPieceInst = 0x100;
+constexpr size_t kPieceTicket = 0x510, kPieceRefused = 0x518, kPieceFlags = 0x51A, kInstEntity = 0x48;
+constexpr uint8_t kWantsObject = 0x20, kRefusedFlag = 0x01;
+constexpr int kMostPieces = 512;
+using PieceUpdate = uint8_t (*)(uint8_t*, float, uint32_t);
+static PieceUpdate g_pieceUpdate;
+static uint8_t* g_game = nullptr;
+
+static void askForPieces(uint8_t* entry) {
+    __try {
+        bool want = false;
+        auto* piece = *reinterpret_cast<uint8_t**>(entry + kPieceFirst);
+        for (int i = 0; piece && i < kMostPieces; i++, piece = *reinterpret_cast<uint8_t**>(piece + kPieceNext)) {
+            const auto* inst = *reinterpret_cast<uint8_t**>(piece + kPieceInst);
+            const auto* parent = *reinterpret_cast<void* const*>(piece + kPieceParent);
+            if (!inst || !parent || *reinterpret_cast<void* const*>(inst + kInstEntity)) continue;
+            if (*reinterpret_cast<int*>(piece + kPieceTicket) != -1) continue;
+            if ((piece[kPieceRefused] & kRefusedFlag) || (piece[kPieceFlags] & kWantsObject)) continue;
+            piece[kPieceFlags] |= kWantsObject;
+            want = true;
+        }
+        if (!want || !g_game) return;
+        auto* fragRoot = *reinterpret_cast<uint8_t**>(g_game + kFragMgr);
+        auto* mgr = fragRoot ? *reinterpret_cast<uint8_t**>(fragRoot + kFragMgrQueue) : nullptr;
+        if (!mgr) return;
+        const uint32_t count = *reinterpret_cast<uint32_t*>(mgr + kQueueCount);
+        auto** items = *reinterpret_cast<uint8_t***>(mgr + kQueueItems);
+        if (items && count <= 4096) {
+            for (uint32_t i = 0; i < count; i++)
+                if (items[i] == entry) return;
+        }
+        reinterpret_cast<void (*)(uint8_t*, uint8_t*)>(g_game + kPieceEnqueue)(mgr, entry);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+static uint8_t onPieceUpdate(uint8_t* entry, float dt, uint32_t flag) {
+    const uint8_t alive = g_pieceUpdate(entry, dt, flag);
+    if (alive & 1) askForPieces(entry);
+    return alive;
+}
+
 bool install(HMODULE module) {
     size_t size = 0;
     if (getGameVersion() != 1794606036) return false;
     auto* game = static_cast<uint8_t*>(getGameImage(&size));
     if (!game || size <= kBulletCount + 8) return false;
+    g_game = game;
+    // Without this, detached pieces are only recorded once the game decides to turn them into objects.
+    if (size > kFragMgr + 8 && !memcmp(game + kPieceEnqueue, "\x56\x57\x48\x83\xec\x28\x44\x8b\x49\x74\x44\x3b", 12)) {
+        hookInstall(module, game + kPieceUpdate, reinterpret_cast<void*>(&onPieceUpdate), reinterpret_cast<void**>(&g_pieceUpdate),
+                    "\x41\x56\x56\x57\x53\x48\x83\xec\x38\xc5\xf8\x29", 12);
+    }
     return hookInstall(module, game + kBulletDtor, reinterpret_cast<void*>(&onBulletDtor),
                        reinterpret_cast<void**>(&g_bulletDtor),
                        "\x41\x56\x56\x57\x53\x48\x83\xec\x28\x48\x89\xce", 12) > 0;
@@ -824,9 +881,29 @@ float fuel(const Entity& e) {
     return game ? fuelIn(game, &e) : -1;
 }
 
-void mendEngine(const Entity& e, float fuel) {
+// A repair lifts them (0x5B64CC0), but one the crash left to be noted (0xDAFA90) can come back right after it.
+static uint32_t liftReasonsIn(uint8_t* game, const Entity* e) {
+    __try {
+        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+        uint8_t* c = item && item[0x30] == 2 ? reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kDriveableOf)(*reinterpret_cast<uint32_t*>(item + 0x9C)) : nullptr;
+        if (!c || c[kReasonsKept] != 1) return 0;
+        *reinterpret_cast<uint32_t*>(c + kReasonsToCome) &= ~kEngineReasons;
+        uint32_t& reasons = *reinterpret_cast<uint32_t*>(c + kReasons);
+        const uint32_t lifted = reasons & kNoStart;
+        if (!lifted) return 0;
+        reasons &= ~kNoStart;
+        *reinterpret_cast<uint32_t*>(c + kFirstReason) = kNoReason;
+        return lifted;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+uint32_t mendEngine(const Entity& e, float fuel) {
     static uint8_t* game = engineGame();
-    if (game) mendEngineIn(game, &e, fuel);
+    if (!game) return 0;
+    mendEngineIn(game, &e, fuel);
+    return liftReasonsIn(game, &e);
 }
 
 bool hasDriveable(const Entity& e) {

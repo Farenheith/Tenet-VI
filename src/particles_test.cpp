@@ -54,6 +54,10 @@ static void killEffect(uint8_t*) { g_killed++; }
 static int g_stopped = 0;
 static void stopEffect(uint8_t* e) { g_stopped++, e[0x2C3] = 2; }
 static void updateEffect(uint8_t* e, float dt, void*, void*) { g_dt = dt; at<float>(e, 0xC3C) += dt; }
+static int g_lit = 0;  // particles that gave their light, with no time passing
+struct Some { P* first; int count; };
+static void modules(void*, void*, uint8_t*, void*, float dt, Some* some, uint16_t, bool still) { CHECK(dt == 0 && still && some->count <= 256); g_lit += some->count; }
+static uint64_t make(uint8_t* rule, uint32_t) { return rule ? rule[0x80] : 9; }
 static uint8_t* g_cloud;
 static uint8_t* cloudOf(uint32_t) { return g_cloud; }
 static void enter(uint8_t*, void*, void*, float) {}
@@ -61,7 +65,7 @@ extern "C" void logLine(const char* line) { puts(line); }
 extern "C" int hookInstall(HMODULE, void* target, void* detour, void** original, const void*, int) {
     const size_t rva = static_cast<uint8_t*>(target) - g;
     g_detours[rva] = detour;
-    *original = rva == 0x4EBD500 ? (void*)&spawn : rva == 0x4FD2F00 ? (void*)&update : rva == 0x4AD8E20 ? (void*)&birth : rva == 0x511D60 ? (void*)&updateEffect : rva == 0x397570 ? (void*)&destroyEffect : (void*)&enter;
+    *original = rva == 0x4EBD500 ? (void*)&spawn : rva == 0x4FD2F00 ? (void*)&update : rva == 0x4AD8E20 ? (void*)&birth : rva == 0x511D60 ? (void*)&updateEffect : rva == 0x397570 ? (void*)&destroyEffect : rva == 0x17F570 ? (void*)&make : (void*)&enter;
     return static_cast<int>(g_detours.size());
 }
 static void jumpTo(size_t rva, void* fn) {  // what particles.cpp calls by address
@@ -103,7 +107,9 @@ int main() {
     memcpy(g + 0x51259D0, real, 8);
     memcpy(g + 0x5125A50, realSee, 7);
     memcpy(g + 0x50E1E20, "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53", 12);
+    memcpy(g + 0x126950, "\x41\x57\x41\x56\x41\x54\x56\x57\x55\x53\x48\x81", 12);
     CHECK(particles::install(nullptr));
+    jumpTo(0x126950, (void*)&modules);
     jumpTo(0x51259D0, (void*)&show);
     jumpTo(0x5125A50, (void*)&see);
     jumpTo(0x50E1E20, (void*)&draw);
@@ -128,6 +134,8 @@ int main() {
         particles::rewindTo(i * 0.04 + 0.001);
         frame(c, 0.04f);
         std::vector<P> got = points(c);
+        CHECK(g_lit == static_cast<int>(got.size()));
+        g_lit = 0;
         CHECK(got.size() == truth[i].size() && g_shows == 140 - i && g_draws == g_shows && g_box == truth[i].size());
         const int w = at<int>(g, kThis);
         CHECK(got.empty() ? at<uint32_t>(c, 0x3DC + w * 4) == ~0u : at<uint32_t>(c, 0x3DC + w * 4) == got.front().id() && at<uint32_t>(c, 0x3E4 + w * 4) == got.back().id());
@@ -252,5 +260,13 @@ int main() {
     CHECK(g_destroyed == destroyedBefore + 1);
     particles::clock(203.1);
     CHECK(particles::stats().evicted == 1 && particles::stats().held == 96);
+
+    // Sparks are made on the processor, rain stays on the graphics card; no rule: as the game does.
+    const auto makeCloud = (uint64_t (*)(uint8_t*, uint32_t))g_detours[0x17F570];
+    static uint8_t sparks[0x90], rain[0x90];
+    sparks[0x80] = rain[0x80] = 1;
+    at<const char*>(sparks, 0x48) = "exp_grd_grenade_spark_mid";
+    at<const char*>(rain, 0x40) = "ent_amb_rain";
+    CHECK(makeCloud(sparks, 0) == 0 && makeCloud(rain, 0) == 1 && makeCloud(nullptr, 0) == 9);
     puts("particles: ok");
 }

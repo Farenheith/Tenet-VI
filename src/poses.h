@@ -11,7 +11,7 @@ void hold(const Entity& e, std::shared_ptr<const Pose> pose, float weight);
 // Writes POSE directly into E's skeleton buffer right now (used for frozen vehicles whose skeletons bypass kPass).
 void applyDirect(const Entity& e, const std::shared_ptr<const Pose>& pose);
 void show();     // what was held since the last show() takes effect, the rest lets go
-struct Stats { int passes, applied, remapped, otherLayout, wheeled; };
-Stats stats();   // since the last call: skeletons posed, held (incl. LOD-remapped), remapped across LOD, unmatched, wheels held
+struct Stats { int passes, applied, remapped, otherLayout, wheeled, followed, framed, copied; };
+Stats stats();   // since the last call: skeletons posed, held (incl. LOD-remapped), remapped across LOD, unmatched, wheels held, rows that followed the body, frames and copies of them written for clothes
 
 }  // namespace poses

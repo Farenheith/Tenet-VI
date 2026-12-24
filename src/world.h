@@ -46,7 +46,7 @@ bool fixEntityByRef(uint32_t packedRef);
 // Active projectiles (grenades, molotovs, sticky bombs, rockets) within RADIUS. Script thread.
 int projectiles(const Vector3& here, float radius, Entity* out, int cap);
 
-// Installs the bullet-destruction hook so short/instant bullets are captured before CBulletManager frees them.
+// Installs the bullet-destruction and detached-fragment hooks.
 bool install(HMODULE module);
 
 // Active and recently destroyed bullet flight segments from CBulletManager (start -> end in world space). Script thread.
@@ -60,8 +60,9 @@ float* railSpeed(const Entity& e);
 bool engineOn(const Entity& e);
 // Petrol left in all its tanks together, -1 without any.
 float fuel(const Entity& e);
-// The game refuses to start an engine it holds for dead (it only looks again later) or without petrol: undoes both.
-void mendEngine(const Entity& e, float fuel);
+// The game refuses to start an engine it holds for dead (it only looks again later), without petrol, or on a vehicle with a
+// reason not to drive: undoes all three. The reasons it lifted, a bit each (2: engine dead, 4: no petrol...).
+uint32_t mendEngine(const Entity& e, float fuel);
 // Whether SET_VEHICLE_UNDRIVEABLE may be called: it crashes on a vehicle that has no such component.
 bool hasDriveable(const Entity& e);
 

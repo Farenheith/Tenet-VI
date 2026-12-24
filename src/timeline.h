@@ -3,6 +3,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -69,6 +70,7 @@ struct State {
     Vector3 pos, rot;
     Vector3 vel;  // worked out by the timeline: the game has no native that reads it
     int health = 0;
+    bool jacked = false;  // peds: being dragged out of a car
     bool down = false;  // peds: fallen, the body is limp
     Vector3 lying;      // then, where the game had it, before standUp
     std::shared_ptr<const Pose> pose;  // null when it could not be read
@@ -146,6 +148,19 @@ inline Quat about(float x, float y, float z, float angle) {
     return Quat{x * n, y * n, z * n, std::cos(angle / 2)};
 }
 inline Quat turnOf(const Vector3& rot) { return about(0, 0, 1, rot.z) * about(1, 0, 0, rot.x) * about(0, 1, 0, rot.y); }  // the game's order 2
+
+// Between two turns, the short way, as the game's angles.
+inline Vector3 turnBetween(const Vector3& a, const Vector3& b, float f) {
+    const Quat p = turnOf(a), r = turnOf(b);
+    const float side = p.x * r.x + p.y * r.y + p.z * r.z + p.w * r.w < 0 ? -f : f;
+    Quat q{p.x * (1 - f) + r.x * side, p.y * (1 - f) + r.y * side, p.z * (1 - f) + r.z * side, p.w * (1 - f) + r.w * side};
+    const float n = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (n < 1e-4f) return f < 0.5f ? a : b;
+    q = {q.x / n, q.y / n, q.z / n, q.w / n};
+    return Vector3{std::asin(std::clamp(2 * (q.y * q.z + q.w * q.x), -1.0f, 1.0f)),
+                   std::atan2(2 * (q.w * q.y - q.x * q.z), 1 - 2 * (q.x * q.x + q.y * q.y)),
+                   std::atan2(2 * (q.w * q.z - q.x * q.y), 1 - 2 * (q.x * q.x + q.z * q.z))};
+}
 
 // How fast something turns that goes from A to B in DT: radians a second about the axes of the world.
 inline Vector3 spinBetween(const Vector3& a, const Vector3& b, float dt) {
@@ -230,9 +245,9 @@ inline State blend(const State& older, const State& newer, float f) {
     for (int i = 0; i < kDoorCount; i++) s.door[i] = older.door[i] + (newer.door[i] - older.door[i]) * f;
     const float dx = angleDelta(older.rot.x, newer.rot.x), dy = angleDelta(older.rot.y, newer.rot.y),
                 dz = angleDelta(older.rot.z, newer.rot.z);
-    // Euler angles jump when a car goes over on its nose; blending such a jump would spin it.
+    // Euler angles jump when a car goes over on its nose; blending those would spin it.
     if (std::fabs(dx) > 1 || std::fabs(dy) > 1 || std::fabs(dz) > 1) {
-        if (f >= 0.5f) s.rot = newer.rot;
+        s.rot = turnBetween(older.rot, newer.rot, f);
         return s;
     }
     s.rot.x += dx * f;
@@ -266,6 +281,29 @@ inline Repair repairFor(const State& then, const State& now) {
     if (r.whole) r.burstTyres = then.tyres, r.dropDoors = then.doors, r.dropWindows = then.windows;
     else r.fixTyres = tyres;
     return r;
+}
+
+// Further back there is a harder hit than what separates THEN from NOWBODY: the dents seen at THEN are that one's.
+inline bool harderBefore(const std::deque<State>& track, const State& then, float nowBody) {
+    float best = then.body;
+    for (const State& s : track) if (s.t < then.t) best = std::max(best, s.body);
+    return best - then.body > std::max(then.body - nowBody, 0.01f * (best > 2.0f ? 1000.0f : 1.0f));
+}
+// Was an object more whole further back than at THEN? It can only be mended all at once: not before its last loss is reached.
+inline bool wholerBefore(const std::deque<State>& track, const State& then) {
+    return std::any_of(track.begin(), track.end(), [&](const State& s) { return s.t < then.t && (s.brokenParts < then.brokenParts || lostGroups(s.groups, then.groups)); });
+}
+
+// Did an object lie there without a change the last two times? Then it needs no close look until it moves again.
+inline bool atRest(const std::deque<State>& track) {
+    if (track.size() < 2) return false;
+    const State &a = track[track.size() - 2], &b = track.back();
+    if (a.brokenParts != b.brokenParts || a.groups != b.groups || distance(a.pos, b.pos) > 0.005f || distance(a.rot, b.rot) > 0.005f || !a.pose != !b.pose) return false;
+    if (!a.pose) return true;
+    return a.pose->bones.size() == b.pose->bones.size() && std::equal(a.pose->bones.begin(), a.pose->bones.end(), b.pose->bones.begin(), [](const Bone& x, const Bone& y) {
+        for (int k = 0; k < 4; k++) if (std::abs(x.q[k] - y.q[k]) > 60) return false;
+        return std::fabs(x.p[0] - y.p[0]) < 0.005f && std::fabs(x.p[1] - y.p[1]) < 0.005f && std::fabs(x.p[2] - y.p[2]) < 0.005f;
+    });
 }
 
 class Timeline {

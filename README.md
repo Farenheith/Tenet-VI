@@ -22,7 +22,7 @@ Rembobine le monde du jeu en temps réel (temps × -1, caméra libre, sans vidé
 
 ---
 
-## État actuel des fonctionnalités (`v0.7.1`)
+## État actuel des fonctionnalités (`v0.7.4`)
 
 > Ce tableau reflète l'état courant. L'historique détaillé et les mesures sont dans [CHANGELOG.md](./CHANGELOG.md).
 
@@ -34,10 +34,10 @@ Rembobine le monde du jeu en temps réel (temps × -1, caméra libre, sans vidé
 | Résurrection des passants & chutes (ragdoll) | ✅ Fonctionne | Arrêt propre en pleine animation au relâchement. |
 | Munitions, balles & projectiles en vol / explosés | ✅ Fonctionne | Retour 3D des projectiles explosés, traînée des balles (`CBullet::~CBullet`), munitions et chargeur restaurés. |
 | Fumée et feu (CPU) | ✅ Fonctionne | Explosions complètes à l'envers sans saturation du pool d'effets (512). |
-| Explosions (logique, dégâts, secousse caméra) | 🟡 Partiel | Gel/annulation fonctionnels (`fireGuard`) ; lumière au sol non rembobinée. |
-| Étincelles et débris d'explosion (GPU) | ❌ À faire | Calculés sur carte graphique, pas encore capturés. |
+| Explosions (logique, dégâts, lumière) | ✅ Fonctionne | Gel/annulation (`fireGuard`) ; lumière au sol et brouillard éclairé rejoués à l'envers. |
+| Étincelles et débris d'explosion | ✅ Fonctionne | Passés de la carte graphique au processeur pour être enregistrés. Autres nuages GPU (certaines flammes, pluie) : pas encore. |
 | Réparation des véhicules (carrosserie, pièces, portières, moteur) | 🟡 Partiel | Carrosserie, pare-chocs et débris sans doublons validés ; moteur et essence remis après un gros crash. |
-| Objets déplacés et cassés (panneaux, poteaux, poubelles, clôtures) | 🟡 Partiel | Sondage par image, rotation avant choc, lien fragment→parent moteur et squelettes ; banc, panneau STOP, grillage, armoire et poteaux validés en jeu ; autres modèles à confirmer. |
+| Objets déplacés et cassés (panneaux, poteaux, poubelles, clôtures) | ✅ Fonctionne | Sondage par image, rotation avant choc, création immédiate des morceaux détachés (`0x50225D0`/`0x167C10`), lien fragment→parent moteur et squelettes ; banc, panneaux routiers, grillage, armoire et poteaux validés en jeu. |
 | Trains à l'envers | 🧪 Codé, non vérifié | Pilotage direct des vitesses sur rail. |
 | Reprise des PNJ et voitures, chargement des véhicules | ✅ Fonctionne | Vraie tâche rendue à chaque PNJ ; chargement rattaché à sa place exacte. |
 | Police (étoiles, tenue, visage, voiture connus, zone) | ✅ Fonctionne | Restaure l'état exact des dossiers de police, y compris après « Alerte levée ». |

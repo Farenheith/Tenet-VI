@@ -20,6 +20,12 @@ namespace {
 // (kSpawn), reserves it, ages last frame's list into this frame's (kUpdate), then adds the new ones (kBirth).
 constexpr size_t kSpawn = 0x4EBD500, kRequest = 0x4EBD530, kUpdate = 0x4FD2F00, kBirth = 0x4AD8E20, kAppend = 0x4FD37C0,
                  kFill = 0x55A5BA0, kSee = 0x5125A50, kShow = 0x51259D0, kDraw = 0x50E1E20;  // is its box in view; its place for the drawing side; its points, and the box
+// What a cloud's particles do each frame, piece by piece. With no time passing, only what must be done again to be seen:
+// colour, and light or lit fog. At most kChunk particles at a time, as the game does.
+constexpr size_t kModules = 0x126950;
+constexpr int kChunk = 256;
+// Makes a cloud from its rule, on the processor or on the graphics card as one byte of the rule says.
+constexpr size_t kMake = 0x17F570, kOnCard = 0x80, kNames = 0x40;
 // An effect owns up to 32 clouds. Each frame it is updated (kEffect); once finished, the game asks to destroy it
 // (kDestroy) every frame until that is done, so refusing keeps it alive, empty and unseen, for a rewind to fill again.
 constexpr size_t kEffect = 0x511D60, kDestroy = 0x397570, kKill = 0x397460, kStop = 0x70C80, kCloudOf = 0x4ED1510;
@@ -81,10 +87,17 @@ using Update = void (*)(uint8_t*, void*, void*, float);
 using Request = void (*)(void*, int);
 using Append = void (*)(void*, const void*);
 using Fill = void (*)(void*);
+struct Points {
+    Point* first;
+    int count;
+};
+using Modules = void (*)(void*, void*, uint8_t*, void*, float, Points*, uint16_t, bool);
+using Make = uint64_t (*)(uint8_t*, uint32_t);
 
 uint8_t* g_game;
 Spawn g_spawn;
 Update g_update, g_birth;
+Make g_make;
 std::mutex g_lock;
 std::unordered_map<uint8_t*, Cloud> g_clouds;
 std::unordered_map<uint8_t*, Effect> g_effects;
@@ -100,10 +113,24 @@ double g_worst = 0;
 
 template <class T> T& at(void* base, size_t offset) { return *reinterpret_cast<T*>(static_cast<uint8_t*>(base) + offset); }
 
-const Point* lastList(uint8_t* cloud, int* count) {
-    const int which = at<int>(g_game, kLastList);
+Point* listOf(uint8_t* cloud, size_t whose, int* count) {
+    const int which = at<int>(g_game, whose);
     *count = at<int>(cloud, kList + 8 + which * 4);
     return at<Point*>(g_game, kBuffers + which * 8) + at<int>(cloud, kList + which * 4);
+}
+
+const Point* lastList(uint8_t* cloud, int* count) { return listOf(cloud, kLastList, count); }
+
+// Sparks and what explosions throw are few and short-lived: on the processor they can be recorded like the rest.
+// shortcut: the graphics card's other clouds (flames, rain, insects) still only go forward: 5952 particles is all there is.
+uint64_t onMake(uint8_t* rule, uint32_t owner) {
+    if (rule && rule[kOnCard] == 1) {
+        for (int i = 0; i < 2; i++) {
+            const char* name = at<const char*>(rule, kNames + i * 8);
+            if (name && (strstr(name, "exp_") || strstr(name, "spark") || strstr(name, "ember"))) rule[kOnCard] = 0;
+        }
+    }
+    return g_make(rule, owner);
 }
 
 uint16_t generationOf(uint8_t* cloud) {
@@ -349,13 +376,22 @@ void onUpdate(uint8_t* cloud, void* effect, void* scratch, float dt) {
     int have = 0;
     lastList(cloud, &have);
     const int room = have + at<int>(cloud, kList + 0x18);
-    std::lock_guard<std::mutex> lock(g_lock);
-    const Frame* f = shown(cloud);
-    if (!f) return;
-    const int count = std::min(room, static_cast<int>(f->points.size()));
-    g_restored += count;
-    g_clipped += static_cast<int>(f->points.size()) - count;
-    for (int i = 0; i < count; i++) reinterpret_cast<Append>(g_game + kAppend)(cloud + kList, &f->points[i]);
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        const Frame* f = shown(cloud);
+        if (!f) return;
+        const int count = std::min(room, static_cast<int>(f->points.size()));
+        g_restored += count;
+        g_clipped += static_cast<int>(f->points.size()) - count;
+        for (int i = 0; i < count; i++) reinterpret_cast<Append>(g_game + kAppend)(cloud + kList, &f->points[i]);
+    }
+    if (!at<void*>(cloud, kRule)) return;
+    int count = 0;
+    Point* points = listOf(cloud, kThisList, &count);
+    for (int i = 0; i < count; i += kChunk) {
+        Points some{points + i, std::min(count - i, kChunk)};
+        reinterpret_cast<Modules>(g_game + kModules)(at<void*>(cloud, kRule), effect, cloud, scratch, 0.0f, &some, 0, true);
+    }
 }
 
 void onBirth(uint8_t* cloud, void* effect, void* scratch, float dt) {
@@ -397,11 +433,13 @@ bool install(HMODULE module) {
     size_t size = 0;
     g_game = static_cast<uint8_t*>(getGameImage(&size));
     return g_game && !memcmp(g_game + kShow, "\x48\x8b\x05\xd9\xe0\x81\x05\x0f", 8) &&
-           !memcmp(g_game + kDraw, "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53", 12) && !memcmp(g_game + kSee, "\x48\x83\xec\x48\x48\x83\x3d", 7) && hook(module, kSpawn, &onSpawn, &g_spawn, "\x56\x48\x83\xec\x20\x48\x89\xce\x45\x84\xc9\x75") &&
+           !memcmp(g_game + kDraw, "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53", 12) && !memcmp(g_game + kSee, "\x48\x83\xec\x48\x48\x83\x3d", 7) &&
+           !memcmp(g_game + kModules, "\x41\x57\x41\x56\x41\x54\x56\x57\x55\x53\x48\x81", 12) && hook(module, kSpawn, &onSpawn, &g_spawn, "\x56\x48\x83\xec\x20\x48\x89\xce\x45\x84\xc9\x75") &&
            hook(module, kUpdate, &onUpdate, &g_update, "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53") &&
            hook(module, kBirth, &onBirth, &g_birth, "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53") &&
            hook(module, kEffect, &onEffect, &g_effect, "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53") &&
-           hook(module, kDestroy, &onDestroy, &g_destroy, "\x56\x48\x83\xec\x40\x31\xc0\x48\x89\xce\x48\x89");
+           hook(module, kDestroy, &onDestroy, &g_destroy, "\x56\x48\x83\xec\x40\x31\xc0\x48\x89\xce\x48\x89") &&
+           hook(module, kMake, &onMake, &g_make, "\x56\x57\x53\x48\x83\xec\x20\x48\x85\xc9\x0f\x84");
 }
 
 void clock(double now) {

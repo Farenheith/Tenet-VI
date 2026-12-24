@@ -35,6 +35,9 @@ int main() {
     t.add(c, state(0.5, 7, 0));
     check("halfway between two places", near(t.at(a, 0.25)->pos.x, 5));
     check("the short way round past pi", std::fabs(std::remainder(t.at(a, 0.25)->rot.z - 3.14159f, 6.28318f)) < 0.01);
+    const Vector3 standing{0.2f, -0.3f, 1.0f}, flat{-1.4f, 0.6f, -2.5f}, same0 = turnBetween(standing, flat, 0), same1 = turnBetween(standing, flat, 1), halfTurn = turnBetween(Vector3{0, 0, 0}, Vector3{1.5f, 0, 0}, 0.5f);
+    check("between two turns: the ends are the ends", near(same0.x, standing.x) && near(same0.y, standing.y) && near(same0.z, standing.z) && near(same1.x, flat.x) && near(same1.y, flat.y) && near(same1.z, flat.z));
+    check("and a sign knocked flat goes through the middle", near(halfTurn.x, 0.75f) && near(halfTurn.y, 0) && near(halfTurn.z, 0));
     check("alive as soon as the death is passed", !t.at(b, 0.59)->dead && t.at(b, 0.6)->dead);
     check("not there yet: left alone", !t.at(c, 0.25));
     check("gone since: left alone", !t.at(a, 5));
@@ -124,6 +127,15 @@ int main() {
     check("0..1: engine-only hit repaired without whole", repairFor(car01(1.0f, 0.90f), car01(1.0f, 0.80f)).any && !repairFor(car01(1.0f, 0.90f), car01(1.0f, 0.80f)).whole);
     State bClean = car01(1.0f), bBumper = car01(1.0f);
     bBumper.brokenParts = 1;
+    std::deque<State> hits{car01(1.0f), car01(0.86f), car01(0.85f)};
+    for (int i = 0; i < 3; i++) hits[i].t = i;
+    check("a scrape after the crash: the dents wait for the crash", harderBefore(hits, hits[1], 0.85f) && !harderBefore(hits, hits[0], 0.85f));
+    hits[1].brokenParts = 1, hits[2].brokenParts = 2;
+    check("a sign that broke twice is mended at the first", wholerBefore(hits, hits[1]) && !wholerBefore(hits, hits[0]));
+    std::deque<State> parked{hits[0], hits[0]};
+    const bool rests = atRest(parked);
+    parked[1].pos.x += 0.1f;
+    check("an object at rest, until it moves", rests && !atRest(parked));
     check("0..1: broken bumper triggers whole repair even at body 1.0", repairFor(bClean, bBumper).whole);
 
     // Wheel spin (wraps across +/-pi) and steering blend cleanly.

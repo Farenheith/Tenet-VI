@@ -3,6 +3,7 @@
 
 #include "poses.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +17,10 @@ static float g_animation = 0;
 static void (*g_detour)(uint8_t*, void*, void*);
 static void (*g_postDetour)(void*, float, void*);
 static void (*g_wheelsDetour)(uint8_t*);
+static uint8_t (*g_poseJobDetour)(uint8_t*);
+static uint8_t (*g_copyJobDetour)(uint8_t*);
+static uint8_t poseJob(uint8_t* job) { g_detour(*reinterpret_cast<uint8_t**>(job + 0x30), *reinterpret_cast<void**>(job + 0x28), *reinterpret_cast<void**>(job + 0x38)); return 1; }
+static uint8_t copyJob(uint8_t* job) { memcpy(*reinterpret_cast<void**>(job + 0x28), *reinterpret_cast<void**>(job + 0x30), *reinterpret_cast<uint32_t*>(job + 0x50)); return 1; }
 
 extern "C" uint32_t getGameVersion() { return 1794606036; }
 extern "C" void* getGameImage(size_t* size) { *size = 0x6000000; return g; }
@@ -49,10 +54,21 @@ extern "C" int hookInstall(HMODULE, void* target, void* detour, void** original,
         *original = reinterpret_cast<void*>(&turnWheels);
         return 1;
     }
+    if (static_cast<uint8_t*>(target) == g + 0x48AB3F0) {
+        g_poseJobDetour = reinterpret_cast<uint8_t (*)(uint8_t*)>(detour);
+        *original = reinterpret_cast<void*>(&poseJob);
+        return 1;
+    }
+    if (static_cast<uint8_t*>(target) == g + 0x48ADB00) {
+        g_copyJobDetour = reinterpret_cast<uint8_t (*)(uint8_t*)>(detour);
+        *original = reinterpret_cast<void*>(&copyJob);
+        return 1;
+    }
     CHECK(false);
     return 0;
 }
-static void* same(void* p) { return p; }
+static uint8_t g_ped[0x40];
+static void* same(void*) { return g_ped; }
 static void* skeleton(void*) { return g_skeleton; }
 static void put(size_t rva, const char* start, size_t n, void* fn) {  // the bytes install() checks, then a jump
     memcpy(g + rva, start, n);
@@ -78,6 +94,11 @@ int main() {
     for (int i = 0; i < kBones; i++) map[i] = static_cast<int16_t>(i);
 
     const Entity ped{1, 1};
+    g_ped[0x30] = 3;
+    static int16_t parents[kBones] = {-1, 0, 1};
+    void* up = parents;
+    memcpy(g_part + 0x40, &up, 8);
+    *reinterpret_cast<int*>(g_skeleton + 0x1D0) = kBones;
     g_animation = 5;
     g_detour(g_skeleton, nullptr, nullptr);
     bone(1)[0] = 1, bone(1)[3] = 0;  // the ragdoll turned one bone after the animation
@@ -137,12 +158,39 @@ int main() {
     poses::show();
     g_detour(g_skeleton, nullptr, nullptr);
     auto boneExtra = [](int i) { return g_rows + (kBones + 1 + 1 + i) * 12; };
-    CHECK(boneExtra(1)[4] == 5 && boneExtra(1)[0] > 0.999f && boneExtra(3)[4] == 9 && poses::stats().remapped == 1);
+    CHECK(boneExtra(1)[4] == 5 && boneExtra(1)[0] > 0.999f && poses::stats().remapped == 1);
+    // The extra part is not in the pose: it keeps its place on the nearest bone, the one after bone 2 (1 further, not turned).
+    CHECK(std::fabs(boneExtra(3)[4] - 5) < 0.01f && std::fabs(boneExtra(3)[5] - 3) < 0.01f);
     *reinterpret_cast<int*>(g_skeleton + 0x14) = 1;
     *reinterpret_cast<int*>(g_skeleton + 0x1D8) = kBones;
     poses::show();
     map[0] = 0, map[1] = 1, map[2] = 2;
     g_detour(g_skeleton, nullptr, nullptr);
     CHECK(bone(1)[4] == 9);
+    // The frame the clothes are worked out from says what the skeleton says, each bone against its parent.
+    float root[12] = {0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0};
+    memcpy(bone(-1), root, sizeof(root));
+    float frame[kBones * 8 + 4];
+    memset(frame, 0xFF, sizeof(frame));  // the last spot: nothing said, shared
+    uint16_t places[kBones * 6] = {};
+    for (int i = 0; i < kBones; i++) places[i * 6] = static_cast<uint16_t>(i * 8), places[i * 6 + 1] = static_cast<uint16_t>(i * 8 + 4);
+    for (int i = 0; i < kBones * 8; i++) frame[i] = 0;
+    places[2 * 6] = kBones * 8;
+    poses::hold(ped, pose, 1);
+    poses::show();
+    g_detour(g_skeleton, frame, places);
+    CHECK(std::fabs(frame[0] - 5) < 0.01f && std::fabs(frame[8 + 1] - 1 / 1.05f) < 0.01f && frame[12] > 0.999f && std::fabs(frame[20]) > 0.999f);
+    CHECK(*reinterpret_cast<uint32_t*>(frame + kBones * 8) == 0xFFFFFFFFu);
+    // And so does the copy the game makes of it, even of a frame the animation has written anew.
+    uint8_t pj[0x60] = {}, cj[0x60] = {};
+    float copy[kBones * 8 + 4];
+    const auto set = [](uint8_t* job, size_t at, const void* v) { memcpy(job + at, &v, 8); };
+    set(pj, 0x28, frame), set(pj, 0x30, g_skeleton), set(pj, 0x38, places), set(pj, 0x40, &pj);
+    CHECK(g_poseJobDetour(pj) == 1);
+    for (int i = 0; i < kBones * 8; i++) frame[i] = 0;
+    set(cj, 0x28, copy), set(cj, 0x30, frame), set(cj, 0x58, &pj);
+    cj[0x40] = 1, *reinterpret_cast<uint32_t*>(cj + 0x50) = sizeof(copy);
+    CHECK(g_copyJobDetour(cj) == 1 && std::fabs(copy[0] - 5) < 0.01f && frame[0] == 0);
+    CHECK(*reinterpret_cast<uint32_t*>(copy + kBones * 8) == 0xFFFFFFFFu);
     puts("poses: ok");
 }
