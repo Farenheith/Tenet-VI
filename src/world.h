@@ -31,6 +31,7 @@ struct Moved {
     Entity owner;
     uint32_t ownerRef;
 };
+int screenEffects(uint32_t* out, int cap);  // the hashes of the effects on the screen now (flashes, blurs, tints)
 int movedObjects(const Vector3& here, float radius, double clock, Moved* out, int cap);
 
 // Exact broken count (broken flag + missing fragCacheEntry groups) for a tracked object; -1 when build isn't known.
@@ -74,5 +75,13 @@ void writeWheels(const Entity& e, const WheelState* in, int count, bool writeSpe
 bool handlePool(int* used, int* capacity);
 
 int handlesMade();
+void uninstall();
+void rememberMarks(double clock);  // on the ground, as a rewind starts
+int undoMarks(double cursor);      // takes away those that came after; how many
+void watchBurns(double clock);     // what fire blackens (kept apart from the marks): every frame that is recorded
+// Takes away the burns that came after CURSOR, all or only those within RADIUS of one of AROUND; how many.
+int undoBurns(double cursor, const std::vector<Vector3>* around = nullptr, float radius = 0);
+int badSounds();  // sounds that came from no direction, same
+int badCloth();  // points of cloth that were not numbers, kept from the game since the last call
 
 }  // namespace world

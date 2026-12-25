@@ -50,9 +50,10 @@ struct WheelState {
 constexpr int kDoorCount = 6;
 constexpr int kSwitches = 4;  // what is on or off on a vehicle: see the table in plugin.cpp
 
-// Something fixed on something else (cargo on a truck): on what, and where on it.
+// Something fixed on something else (cargo on a truck, prop in a ped's hand): on what, bone index, and local offset/rotation.
 struct Mount {
     Entity on;
+    int bone = 0;
     Vector3 pos, rot;
 };
 
@@ -92,6 +93,12 @@ struct State {
     Mount mount;                                         // objects, first state only: until then it hung on this
 };
 
+inline bool allFinite(const float* v, int n) {
+    return std::all_of(v, v + n, [](float f) { return std::isfinite(f); });
+}
+
+inline bool isDirection(const float* v) { return allFinite(v, 3) && v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > 1e-6f; }
+
 // Order-2 Euler angles (radians) from a RAGE 3x4 basis (rows: right, forward, up, four floats each).
 inline Vector3 eulerFromMatrix(const float* m) {
     const float sx = std::clamp(m[6], -1.0f, 1.0f);
@@ -99,6 +106,17 @@ inline Vector3 eulerFromMatrix(const float* m) {
     if (std::fabs(sx) < 0.9999f)
         return Vector3{rx, std::atan2(-m[2], m[10]), std::atan2(-m[4], m[5])};
     return Vector3{rx, 0.0f, std::atan2(m[1], m[0])};
+}
+
+// Order-2 Euler angles (radians) from a unit quaternion (x, y, z, w).
+inline Vector3 eulerFromQuat(const float q[4]) {
+    const float x = q[0], y = q[1], z = q[2], w = q[3];
+    const float m[12] = {
+        1 - 2 * (y * y + z * z), 2 * (x * y + w * z),     2 * (x * z - w * y),     0,
+        2 * (x * y - w * z),     1 - 2 * (x * x + z * z), 2 * (y * z + w * x),     0,
+        2 * (x * z + w * y),     2 * (y * z - w * x),     1 - 2 * (x * x + y * y), 0,
+    };
+    return eulerFromMatrix(m);
 }
 
 // Whether two RAGE 3x4 orientation bases differ by more than ~1.1 degrees (cos(0.02 rad) ~= 0.9998).
@@ -160,6 +178,56 @@ inline Vector3 turnBetween(const Vector3& a, const Vector3& b, float f) {
     return Vector3{std::asin(std::clamp(2 * (q.y * q.z + q.w * q.x), -1.0f, 1.0f)),
                    std::atan2(2 * (q.w * q.y - q.x * q.z), 1 - 2 * (q.x * q.x + q.y * q.y)),
                    std::atan2(2 * (q.w * q.z - q.x * q.y), 1 - 2 * (q.x * q.x + q.z * q.z))};
+}
+
+// What the screen showed at a moment.
+struct Shot { double t; Vector3 pos, rot; float fov; };
+
+inline Shot mix(const Shot& a, const Shot& b, float f) {
+    return {a.t + (b.t - a.t) * f, Vector3{a.pos.x + (b.pos.x - a.pos.x) * f, a.pos.y + (b.pos.y - a.pos.y) * f, a.pos.z + (b.pos.z - a.pos.z) * f},
+            turnBetween(a.rot, b.rot, f), a.fov + (b.fov - a.fov) * f};
+}
+
+// SHOTS must not be empty. Two far apart in one frame are a cut: nothing in between was ever on the screen.
+inline Shot shotAt(const std::deque<Shot>& shots, double t) {
+    const auto next = std::lower_bound(shots.begin(), shots.end(), t, [](const Shot& s, double at) { return s.t < at; });
+    if (next == shots.begin()) return *next;
+    if (next == shots.end()) return shots.back();
+    const Shot& before = *std::prev(next);
+    if (distance(before.pos, next->pos) > 8.0f) return before;
+    return mix(before, *next, static_cast<float>((t - before.t) / (next->t - before.t)));
+}
+
+// A mark on the ground, and when it came.
+struct GroundMark { float x, y, z; double born; };
+
+// MARKS are those of when the rewind started: one that is not among them came during it.
+inline bool markUndone(const std::vector<GroundMark>& marks, float x, float y, float z, double t) {
+    for (const GroundMark& m : marks) if (m.x == x && m.y == y && m.z == z) return m.born > t;
+    return true;
+}
+
+// A burn on the ground: the number its place in the game's list had when first seen, and when that was. The number changes with the burn.
+struct Burn { uint16_t made = 0; double born = 0; };
+
+inline void seeBurn(Burn& b, uint16_t made, double t) {
+    if (b.made != made) b = {made, t};
+}
+
+// One never seen came during the rewind.
+inline bool burnUndone(const Burn& b, uint16_t made, double t) { return b.made != made || b.born > t; }
+
+// An effect on the screen, from when to when it was seen.
+struct Seen { uint32_t what; double from, to; };
+
+// WHAT is on the screen at T, last looked at a moment ago.
+inline void see(std::vector<Seen>& seen, uint32_t what, double t) {
+    for (Seen& s : seen) if (s.what == what && t - s.to < 0.2) { s.to = t; return; }
+    seen.push_back({what, t, t});
+}
+
+inline bool wasThere(const std::vector<Seen>& seen, uint32_t what, double t) {
+    return std::any_of(seen.begin(), seen.end(), [&](const Seen& s) { return s.what == what && t >= s.from && t <= s.to + 0.2; });
 }
 
 // How fast something turns that goes from A to B in DT: radians a second about the axes of the world.

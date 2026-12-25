@@ -1,0 +1,24 @@
+// The effect's settings file: what a player writes in it, and what is wrong in it.
+#include "main.h"
+
+#include "effect.h"
+
+#include <cstdio>
+#include <cstdlib>
+
+#define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); return 1; } } while (0)
+
+int main() {
+    using effect::Kind;
+    effect::Settings s = effect::parse("");
+    CHECK(s.kind == Kind::Sandevistan && s.copies == 8 && s.world == 0x00FF60);
+    s = effect::parse("effet = aucun # rien\r\nnombre_copies=12\nforce_fond = 40\nfond = FF00AA\n");
+    CHECK(s.kind == Kind::None && s.copies == 12 && s.world == 0xFF00AA && s.worldStrength > 0.39f && s.worldStrength < 0.41f);
+    s = effect::parse("nombre_copies = 900\nfond = vert\n#copie_fin = 000000\nduree = x\necart = nan\n");
+    CHECK(s.copies == effect::kMostCopies && s.world == 0x00FF60 && s.to == 0x40FF80 && s.life > 1.5f && s.spacing > 0.4f);
+    CHECK(effect::parse("effet = basique").kind == Kind::Basic && effect::parse("style = rgb").rainbow);
+    s = effect::parse("style = rouge\ncopie_fin = 0000FF\nretard = -2");
+    CHECK(s.world == 0xFF2020 && s.to == 0x0000FF && s.late < -1.9f && s.late > -2.1f);
+    puts("effect: ok");
+    return 0;
+}

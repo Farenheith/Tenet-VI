@@ -67,6 +67,7 @@ struct EffectFrame {
 struct Effect {
     uint16_t generation = 0;
     bool doomed = false;  // born after the moment we went back to
+    bool undone = false;  // the same, killed or not yet: never kept
     int shown = -1;       // rewinding: the phase we last wrote in it
     bool ended = false;   // its owner stopped it, before or during the rewind, and will not do it again
     double endAt = -1;    // so once let go we stop it ourselves, at this moment
@@ -314,7 +315,11 @@ void onDestroy(uint8_t* effect) {
         if (g_rewinding) return;
         const double now = g_now.load();
         const auto it = g_held.find(effect);
-        if (it != g_held.end()) {
+        const auto known = g_effects.find(effect);
+        if (known != g_effects.end() && known->second.undone && known->second.generation == effectGenerationOf(effect)) {
+            g_held.erase(effect);  // it never was: kept, its light would go on shining for the 15 s
+            g_effects.erase(known);
+        } else if (it != g_held.end()) {
             if (!it->second.evict && now - it->second.since < kHistory) return;
             g_held.erase(it);
             g_effects.erase(effect);
@@ -447,7 +452,7 @@ void clock(double now) {
     if (!g_rewinding) {
         // Drop stale effect records no longer updated and not held, so pool-pressure counts stay accurate.
         for (auto it = g_effects.begin(); it != g_effects.end();) {
-            if (g_held.find(it->first) == g_held.end() && (it->second.frames.empty() || it->second.lastSeen < now - kHistory))
+            if (g_held.find(it->first) == g_held.end() && ((it->second.frames.empty() && !it->second.undone) || it->second.lastSeen < now - kHistory))
                 it = g_effects.erase(it);
             else ++it;
         }
@@ -493,6 +498,7 @@ void resume() {
         e.shown = -1;
         while (!e.frames.empty() && e.frames.back().t > g_target) e.frames.pop_back();
         e.doomed = known && e.frames.empty();
+        if (e.doomed) e.undone = true, e.lastSeen = g_target;
     }
     for (auto it = g_held.begin(); it != g_held.end();) {
         if (it->second.since > g_target) it = g_held.erase(it);  // alive again

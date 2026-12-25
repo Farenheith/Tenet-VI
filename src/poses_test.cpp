@@ -19,6 +19,10 @@ static void (*g_postDetour)(void*, float, void*);
 static void (*g_wheelsDetour)(uint8_t*);
 static uint8_t (*g_poseJobDetour)(uint8_t*);
 static uint8_t (*g_copyJobDetour)(uint8_t*);
+static uint8_t (*g_clothDetour)(uint8_t*);
+static float g_step;
+static uint8_t clothJob(uint8_t* job) { g_step = *reinterpret_cast<float*>(job + 0x48); return 1; }
+extern "C" void logLine(const char*) {}
 static uint8_t poseJob(uint8_t* job) { g_detour(*reinterpret_cast<uint8_t**>(job + 0x30), *reinterpret_cast<void**>(job + 0x28), *reinterpret_cast<void**>(job + 0x38)); return 1; }
 static uint8_t copyJob(uint8_t* job) { memcpy(*reinterpret_cast<void**>(job + 0x28), *reinterpret_cast<void**>(job + 0x30), *reinterpret_cast<uint32_t*>(job + 0x50)); return 1; }
 
@@ -62,6 +66,11 @@ extern "C" int hookInstall(HMODULE, void* target, void* detour, void** original,
     if (static_cast<uint8_t*>(target) == g + 0x48ADB00) {
         g_copyJobDetour = reinterpret_cast<uint8_t (*)(uint8_t*)>(detour);
         *original = reinterpret_cast<void*>(&copyJob);
+        return 1;
+    }
+    if (static_cast<uint8_t*>(target) == g + 0x48B0590) {
+        g_clothDetour = reinterpret_cast<uint8_t (*)(uint8_t*)>(detour);
+        *original = reinterpret_cast<void*>(&clothJob);
         return 1;
     }
     CHECK(false);
@@ -111,6 +120,12 @@ int main() {
     poses::show();
     g_detour(g_skeleton, nullptr, nullptr);
     g_postDetour(nullptr, 0.016f, nullptr);  // secondary pass ran after kPass: pose must still hold
+    poses::watch(ped);
+    CHECK(poses::drift().find("1 compared, 0 off") != std::string::npos);
+    bone(2)[4] += 1;
+    poses::watch(ped);
+    CHECK(poses::drift().find("1 off by over 1 cm, 1 rows (first 2), worst 1.000") != std::string::npos);
+    bone(2)[4] -= 1;
     CHECK(bone(1)[4] == 5 && bone(1)[0] > 0.999f && bone(1)[3] < 0.001f && bone(2)[4] == 5 && bone(2)[5] == 2 &&
           bone(1)[8] > 1.049f && bone(1)[8] < 1.051f && localBone(1)[4] == 5);
     static uintptr_t wheels[2] = {0, 0x100007};  // the entity, with bits of the game's own
@@ -139,10 +154,21 @@ int main() {
     const auto lodStats = poses::stats();
     auto bone2 = [](int i) { return g_rows + (2 + 1 + i) * 12; };
     CHECK(bone2(0)[4] == 5 && bone2(0)[0] > 0.999f && bone2(1)[4] == 5 && bone2(1)[5] == 2 && lodStats.remapped == 1 && lodStats.otherLayout == 0);
-    // Partial coverage (3 current rows, but only 2 exist in the pose) must NOT half-overwrite the skeleton (prevents mesh stretching).
+    // Two of three rows exist in a pose taken with less detail: they go back, and the third keeps its place against the nearest.
+    const auto coarse = std::make_shared<Pose>(*pose);
+    coarse->bones.pop_back(), coarse->locals.pop_back();
+    coarse->boneIds = std::make_shared<const std::vector<uint16_t>>(std::vector<uint16_t>{0, 1});
+    poses::hold(ped, coarse, 1);
+    poses::show();
     *reinterpret_cast<int*>(g_skeleton + 0x1D8) = kBones;
-    map[0] = -1, map[1] = 0, map[2] = 1;
-    poses::hold(ped, pose, 1);
+    map[0] = 0, map[1] = 1, map[2] = 2;
+    g_detour(g_skeleton, nullptr, nullptr);
+    CHECK(bone(0)[4] == 5 && bone(1)[4] == 5 && bone(1)[0] > 0.999f && std::fabs(bone(2)[4] - 5) < 0.01f && poses::stats().remapped == 1);
+    // Nothing in common: left to the game.
+    const auto stranger = std::make_shared<Pose>(*coarse);
+    stranger->boneIds = std::make_shared<const std::vector<uint16_t>>(std::vector<uint16_t>{0xFFFF, 0xFFFF});
+    *reinterpret_cast<int*>(g_skeleton + 0x1D8) = kBones;
+    poses::hold(ped, stranger, 1);
     poses::show();
     g_detour(g_skeleton, nullptr, nullptr);
     CHECK(bone(1)[4] == 9 && poses::stats().otherLayout == 1);
@@ -192,5 +218,27 @@ int main() {
     cj[0x40] = 1, *reinterpret_cast<uint32_t*>(cj + 0x50) = sizeof(copy);
     CHECK(g_copyJobDetour(cj) == 1 && std::fabs(copy[0] - 5) < 0.01f && frame[0] == 0);
     CHECK(*reinterpret_cast<uint32_t*>(copy + kBones * 8) == 0xFFFFFFFFu);
+    // The frame cloth is worked out from says the pose too, whatever the animation wrote in it.
+    uint8_t layout[0x40] = {}, wear[0x60] = {};
+    *reinterpret_cast<uint32_t*>(layout + 0x34) = sizeof(copy);
+    for (int i = 0; i < kBones * 8; i++) copy[i] = 0;
+    set(wear, 0x28, copy), set(wear, 0x30, layout), set(wear, 0x58, &pj);
+    // By then the game has put the animation's own back in the skeleton: it is the pose held that counts, not that.
+    for (int i = 0; i < kBones * 12; i++) g_rows[i] = i % 12 == 3;
+    poses::drift();
+    CHECK(g_clothDetour(wear) == 1 && std::fabs(copy[0] - 5) < 0.01f && poses::drift().find("copies 1, laid out otherwise 0") != std::string::npos);
+    *reinterpret_cast<uint32_t*>(layout + 0x34) = 32;  // laid out otherwise: left alone
+    copy[0] = 0;
+    CHECK(g_clothDetour(wear) == 1 && copy[0] == 0 && poses::drift().find("laid out otherwise 1 (32 bytes") != std::string::npos);
+    // Cloth gets the full time while the game's is slowed, no more than it can take, and its own again afterwards.
+    uint8_t cloth[0x60] = {};
+    float& step = *reinterpret_cast<float*>(cloth + 0x48);
+    step = 0.0016f;
+    poses::clothTime(0.1f);
+    CHECK(g_clothDetour(cloth) == 1 && std::fabs(g_step - 0.016f) < 1e-5f && step == 0.0016f);
+    step = 0.016f;
+    CHECK(g_clothDetour(cloth) == 1 && g_step < 0.034f);
+    poses::clothTime(1);
+    CHECK(g_clothDetour(cloth) == 1 && g_step == 0.016f);
     puts("poses: ok");
 }

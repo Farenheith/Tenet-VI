@@ -8,6 +8,7 @@
 //   sunk            who is in the ground, or lower than at the mark
 //   spawn M R       a man M metres ahead of the camera and R to the right, the victim of the next commands
 //   knock           an explosion beside the victim, who can take it: thrown, not killed
+//   beer            (or the B key) three walkers with a pack of beer in the hand, let go when they fall, and one who drinks
 //   fell            the victim dies
 //   victim SECONDS  logs how that pedestrian stands, twice a second
 //   give            grenades, molotovs and the like, with no end of ammo
@@ -26,6 +27,7 @@
 #include <fstream>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "natives.h"
 #include "../src/tasks.h"
@@ -232,10 +234,85 @@ void parts(float radius) {
     LOG("parts: %d objects near, %d in the game", near_, count);
 }
 
+// The game's bone tags: ElfHash of the name % 0xFE8F + 0x170. Those of GTA V mean nothing here.
+constexpr int kHeld = 0x1f1e, kHand = 0x590e;  // PH_R_HAND, SKEL_R_HAND
+struct Carrier { Ped who; Object pack; bool down = false; int bone = -1; double look = 0; };
+std::vector<Carrier> g_carriers;
+
+// They are handed to the game at once: Rewind leaves the people of a script alone.
+void beer(const Ped& me) {
+    constexpr uint64_t kMen[] = {0x37E46824DE0001A9ull, 0x7059B405E39238C3ull, 0x338C29CB996D7D58ull, 0x37E46824DE0001A9ull};
+    constexpr uint64_t kPacks[] = {0x669133015EE23D27ull, 0x8F8252DB856ED8F4ull, 0x22CABB3E8390326Eull};
+    constexpr Hash kDrinks = 0x68AA60CBu;  // "stand drink male average"
+    const Vector3 here = ENTITY::GET_ENTITY_COORDS(me, TRUE), eye = CAM::GET_GAMEPLAY_CAM_COORD();
+    const float dx = here.x - eye.x, dy = here.y - eye.y, far_ = std::max(std::sqrt(dx * dx + dy * dy), 0.1f);
+    for (int i = 0; i < 4; i++) {
+        const float ahead = 6, side = i * 2.0f - 3.0f;
+        Carrier c;
+        if (!spawnPed(kMen[i], Vector3{here.x + (dx * ahead + dy * side) / far_, here.y + (dy * ahead - dx * side) / far_, here.z}, 0, &c.who)) {
+            LOG("beer: man %d NO", i);
+            continue;
+        }
+        if (i == 3) {
+            TASK::TASK_START_SCENARIO_IN_PLACE_HASH(c.who, kDrinks, -1, TRUE, 0, ENTITY::GET_ENTITY_HEADING(c.who), FALSE);
+        } else {
+            const Vector3 at = ENTITY::GET_ENTITY_COORDS(c.who, TRUE);
+            c.bone = PED::GET_PED_BONE_INDEX(c.who, kHeld);
+            if (c.bone < 0) c.bone = PED::GET_PED_BONE_INDEX(c.who, kHand);
+            if (c.bone >= 0 && spawnObject(kPacks[i], Vector3{at.x, at.y, at.z + 4.0f}, &c.pack)) {
+                // It must touch nothing until it is let go: it broke on the man it was put in.
+                ENTITY::SET_ENTITY_COLLISION(c.pack, FALSE, FALSE, FALSE);
+                PHYSICS::SET_DISABLE_FRAG_DAMAGE(c.pack, TRUE);
+                ENTITY::ATTACH_ENTITY_TO_ENTITY(c.pack, c.who, c.bone, Vector3{0, 0, 0}, Vector3{0, 0, 0}, FALSE, FALSE, FALSE, FALSE, 2);
+                c.look = now() + 1;
+                Entity ref = c.pack;
+                ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<Any>(&ref));
+                g_carriers.push_back(c);
+            } else LOG("beer: pack %d NO, bone %d", i, c.bone);
+            TASK::TASK_WANDER_STANDARD(c.who, 10.0f, 10);
+        }
+        Entity ref = c.who;
+        ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<Any>(&ref));
+    }
+}
+
+// The game does not let go of what a script put in a hand. Once a fall, and never on a frozen one: that is a rewind.
+void carriers() {
+    for (size_t i = 0; i < g_carriers.size();) {
+        Carrier& c = g_carriers[i];
+        if (!ENTITY::DOES_ENTITY_EXIST(c.who) || !ENTITY::DOES_ENTITY_EXIST(c.pack)) {
+            g_carriers.erase(g_carriers.begin() + i);
+            continue;
+        }
+        i++;
+        if (c.look > 0 && now() > c.look) {
+            c.look = 0;
+            LOG("beer: bone %d, attached %d, broken %d, %.2f m from the hand", c.bone, ENTITY::IS_ENTITY_ATTACHED(c.pack) != 0, OBJECT::HAS_OBJECT_BEEN_BROKEN(c.pack, FALSE) != 0,
+                distance(ENTITY::GET_ENTITY_COORDS(c.pack, TRUE), ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE(c.who, c.bone)));
+        }
+        if (ENTITY::_IS_ENTITY_FROZEN(c.who)) continue;
+        const bool down = PED::IS_PED_RAGDOLL(c.who) || ENTITY::IS_ENTITY_DEAD(c.who);
+        if (down && !c.down && ENTITY::IS_ENTITY_ATTACHED(c.pack)) {
+            ENTITY::DETACH_ENTITY(c.pack, TRUE, TRUE);
+            ENTITY::SET_ENTITY_COLLISION(c.pack, TRUE, TRUE, FALSE);
+            ENTITY::SET_ENTITY_DYNAMIC(c.pack, TRUE);
+            PHYSICS::ACTIVATE_PHYSICS(c.pack);
+            LOG("beer: a pack dropped");
+        }
+        c.down = down;
+    }
+}
+
+bool gameInFront() {
+    DWORD process = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &process);
+    return process == GetCurrentProcessId();
+}
+
 void main_() {
     LOG("loaded");
     const std::wstring file = beside(L"RewindLab.txt");
-    bool god = false;
+    bool god = false, keyWas = false;
     double looked = 0, release = 0, watch = 0, told = 0;
     for (;; WAIT(0)) {
         const double t = now();
@@ -244,6 +321,10 @@ void main_() {
             keybd_event(VK_NEXT, 0, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY, 0);
             release = 0;
         }
+        carriers();
+        const bool key = (GetAsyncKeyState('B') & 0x8000) && gameInFront();
+        if (key && !keyWas) beer(PLAYER::PLAYER_PED_ID());
+        keyWas = key;
         if (t < watch && t - told >= 0.5) told = t, victim();
         if (t - looked < 0.05) continue;
         looked = t;
@@ -317,11 +398,35 @@ void main_() {
             if (g_victim.valid() && ENTITY::DOES_ENTITY_EXIST(g_victim) && g_spawned) ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&g_victim));
             g_spawned = spawnPed(0x338C29CB996D7D58ull, Vector3{here.x + (dx * a + dy * b) / far_, here.y + (dy * a - dx * b) / far_, here.z}, 0, &g_victim);
             LOG("spawn: %s", g_spawned ? "yes" : "NO");
+        } else if (word == "ghost") {  // a copy of the player A metres ahead, see-through by B (0 to 255); ghost 0: gone
+            static Ped ghost{};
+            if (ghost.valid() && ENTITY::DOES_ENTITY_EXIST(ghost)) ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&ghost));
+            ghost = {};
+            if (a > 0) {
+                const Vector3 at = ENTITY::GET_ENTITY_COORDS(me, TRUE), on = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(me, Vector3{0, a, 0});
+                const uint32_t outfit = outfitSave(me);
+                const bool made = spawnPedOutfit(vh::invoke<uint64_t>(0x6DEF2C9A2589560Cull, me), on, 0, outfit, &ghost);
+                if (outfit) outfitRelease(outfit);
+                if (ghost.valid()) {
+                    ENTITY::SET_ENTITY_COLLISION(ghost, FALSE, FALSE, FALSE);
+                    ENTITY::FREEZE_ENTITY_POSITION(ghost, TRUE);
+                    ENTITY::SET_ENTITY_COORDS_NO_OFFSET(ghost, Vector3{on.x, on.y, at.z}, FALSE, FALSE, FALSE, 0);
+                    ENTITY::SET_ENTITY_ALPHA(ghost, static_cast<int>(b), FALSE);
+                    PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(ghost, TRUE);
+                    g_victim = ghost;
+                }
+                LOG("ghost: outfit %u, made %d", outfit, made);
+            }
+        } else if (word == "glow") {
+            PED::SET_PED_EMISSIVE_SCALE(g_victim, a);
+            LOG("glow %.1f, present seen %d", a, presentSeen());
         } else if (word == "knock") {
             ENTITY::SET_ENTITY_HEALTH(g_victim, 5000, Entity{}, FALSE, FALSE);
             Vector3 at = ENTITY::GET_ENTITY_COORDS(g_victim, TRUE);
             at.x += 0.8f, at.z -= 0.8f;
             FIRE::ADD_EXPLOSION(at, 0, 0.3f, TRUE, FALSE, 0.0f);
+        } else if (word == "beer") {
+            beer(me);
         } else if (word == "fell") {
             ENTITY::SET_ENTITY_HEALTH(g_victim, 0, Entity{}, FALSE, FALSE);
         } else if (word == "victim") {
@@ -467,7 +572,12 @@ void main_() {
         } else if (word == "shot") {
             char name[64];
             snprintf(name, sizeof(name), "shot-%d.png", static_cast<int>(a));
-            captureScreen(name, FALSE);
+            captureScreen(name, TRUE);
+            const Vector3 here = ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), TRUE), eye = CAM::GET_FINAL_RENDERED_CAM_COORD(), turn = CAM::GET_FINAL_RENDERED_CAM_ROT(2);
+            char where[200];
+            snprintf(where, sizeof(where), "Lab: %s, player %.2f %.2f %.2f, camera %.2f %.2f %.2f turned %.2f %.2f %.2f, fov %.1f", name, here.x, here.y, here.z, eye.x, eye.y, eye.z, turn.x, turn.y, turn.z,
+                     CAM::GET_FINAL_RENDERED_CAM_FOV());
+            logLine(where);
         }
     }
 }

@@ -17,6 +17,44 @@ Ce fichier recense **toutes les versions** du mod, du plus récent en haut au pl
 
 ---
 
+## v0.7.5 — 2026-12-25
+**Statut :** 🚧 En cours (tissu/jean, brûlures molotov et prototype Sandevistan vérifiés en jeu ; autres points compilés hors jeu ; 8/8 tests hors jeu)
+
+### Ajouts
+- **Effet visuel Sandevistan — prototype (`effect.h`, `effect.cpp`, `effect_test.cpp`, `plugin.cpp`) — ✅ vu en jeu :**
+  - Pendant le rembobinage à pied, des copies du joueur (même modèle et tenue) restent figées dans ses poses précédentes et s'effacent progressivement, colorées par un shader D3D12 (`presentRegister`) avec dégradé personnalisable (bleu → cyan → vert par défaut) et teinte du décor.
+  - Fichier de réglages `Rewind-effet.txt` relu à chaque retour (sans recharger le mod) : `effet` (`sandevistan`, `basique`, `aucun`), `style` (`edgerunners`, `rouge`, `rgb`), couleurs hexadécimales libres (`fond`, `copie_debut`, `copie_milieu`, `copie_fin`), `force_fond`, `nombre_copies` (0 à 16), `ecart`, `duree`, `retard` (`-4` à `11`).
+  - Isolé dans `src/effect.*` sans modifier la logique du rembobinage. Le masque du joueur est ignoré en véhicule (seul le fond reste teinté).
+- **Caméra, vie et effets d'écran (`plugin.cpp`, `world.cpp`, `timeline.h`, tests ajoutés) — 🧪 compilé hors jeu :**
+  - La vue est notée à chaque image : si le rembobinage fait monter ou descendre le joueur d'un véhicule, l'écran reprend la vue de ce moment-là (avant cela, la caméra reste libre).
+  - Vie du joueur restaurée en continu pendant tout le rembobinage ; effets d'écran (`ANIMPOSTFX`) lancés après le moment affiché arrêtés au vol.
+
+### Corrections
+- **Pantalon / tissu simulé qui se déforme (`poses.cpp`, `poses.h`, `poses_test.cpp`) — ✅ vu en jeu (joueur, course et saut) :**
+  - Pendant le rembobinage, le tissu simulé lisait la pose locale que le jeu venait de réécrire (joueur debout immobile) et tournait avec le temps ralenti (`0.1×`). Le mod prépare maintenant sa propre copie du squelette rembobiné (`posed()`) et fournit le temps réel au solveur tissu (`clothTime`).
+  - Remappage os par os quand une ligne manque au lieu de laisser tout un morceau sur l'animation en direct.
+- **Trace sombre et lueur du molotov (`world.cpp`, `particles.cpp`, `plugin.cpp`, `timeline.h`, tests ajoutés) — ✅ vu en jeu :**
+  - Les brûlures au sol d'un molotov ou d'une explosion vivent dans un registre moteur dédié (`0xAB4E8A0`) que `REMOVE_DECALS_IN_RANGE` ne vide pas : `watchBurns`/`undoBurns` effacent celles créées après le moment montré en préservant les plus anciennes.
+  - Les marques au sol classiques (sang, impacts) nées après le moment montré sont retirées par âge (`undoMarks`).
+  - Suppression immédiate des effets de feu annulés (`Effect::undone`) pour éviter une lueur orange persistante 15 s après le retour.
+- **Stabilité : deux gardes anti-crash (`world.cpp`, `timeline.h`, tests ajoutés) — 🧪 compilé hors jeu :**
+  - Garde sur le calcul tissu (`+0x5068E66`) lorsqu'un point contient un NaN (`bad cloth points`).
+  - Garde sur la spatialisation audio (`+0x1B65D`) lorsqu'un son a une direction nulle/invalide (`sounds from nowhere`).
+- **Objets tenus en main & police (`world.cpp`, `plugin.cpp`, `timeline.h`, test ajouté) — 🧪 compilé hors jeu :**
+  - Les objets lâchés par un passant reviennent sur le bon os de main et les réactions secondaires sont nettoyées.
+  - Plafond police à 0 pendant 1 s après un retour à un instant sans étoile pour éviter les signalements tardifs.
+
+### Problèmes rencontrés & limites connues
+- **Sandevistan — détourage approximatif :** le découpage actuel repose sur 15 capsules autour des os (`kLimbs`), ce qui laisse encore un halo de décor non teinté autour du joueur (et fait passer la couleur des copies devant les murs/obstacles). Passage prévu vers un détourage au pixel près côté rendu D3D12.
+- **Sandevistan en voiture / Jason :** pas de copies pour les véhicules ; non encore testé avec Jason.
+- **Tissus :** vérifié sur Lucia en course et saut ; pas encore vérifié sur les passants ni en éjection de véhicule.
+
+### Vérification / Mesures
+- `8/8` tests hors jeu (`b.sh`, dont `effect_test`, `poses_test`, `particles_test`).
+- Vérifié en jeu : course + saut en jean (`re/avant-apres-jean.png`), molotov + retour, Sandevistan styles `edgerunners`, `rouge`, `rgb`, `basique` et `aucun` (`re/s14.png`, `re/s12.png`) ; temps d'application `2,8–5,7 ms`, `0` écart squelette joueur.
+
+---
+
 ## v0.7.4 — 2026-12-24
 **Statut :** ✅ Testé en jeu (panneaux routiers cassés et circulation vérifiés en jeu ; 7/7 tests hors jeu)
 

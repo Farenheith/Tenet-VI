@@ -4,10 +4,12 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace poses {
 namespace {
@@ -19,6 +21,8 @@ namespace {
 // A vehicle's wheels are turned later still, by kWheels (its wheel component), straight into the skeleton: whatever was
 // written there before is lost.
 constexpr size_t kWheels = 0x4E2A0D0, kPoseJob = 0x48AB3F0, kCopyJob = 0x48ADB00;
+constexpr size_t kClothJob = 0x48B0590, kClothStep = 0x48;  // simulated clothes: trousers, skirts; the seconds to go on by
+constexpr float kLongestStep = 1.0f / 30;
 // kEntityOf: any entity from its handle. The one next to the bone natives, 0x526E340, only knows peds.
 constexpr size_t kPass = 0x4DA5740, kPostPass = 0x4EECDC0, kEntityOf = 0x4372D0, kSkeletonOf = 0x4E258A0;
 constexpr size_t kCount = 0x1D8, kParts = 0x14, kPart = 0x18, kPartBones = 0x6C, kRow = 48;
@@ -31,10 +35,18 @@ using Pass = void (*)(uint8_t*, void*, void*);
 using PostPass = void (*)(void*, float, void*);
 using Wheels = void (*)(uint8_t*);
 using Job = uint8_t (*)(uint8_t*);
+// A skeleton of our own in the pose held, for the clothes: worked out once a frame, by whoever asks first.
+struct Double {
+    alignas(8) uint8_t head[0x1E0];
+    std::vector<float> memory;
+    std::once_flag once;
+    bool ok = false;
+};
 struct Held {
     std::shared_ptr<const Pose> pose;
     float weight;
     bool ped;
+    std::shared_ptr<Double> worn;
 };
 using Table = std::unordered_map<const uint8_t*, Held>;
 
@@ -42,7 +54,9 @@ uint8_t* g_game;
 Pass g_pass;
 PostPass g_postPass;
 Wheels g_wheels;
-Job g_poseJob, g_copyJob;
+Job g_poseJob, g_copyJob, g_clothJob;
+std::atomic<float> g_clothSpeed{1}, g_clothGot{0}, g_clothGave{0};
+std::atomic<int> g_clothJobs{0}, g_clothSources{0}, g_clothSame{0}, g_clothCopies{0}, g_clothOther{0}, g_clothBytes{0}, g_bodyBytes{0}, g_clothWrong{0}, g_clothMost{0};  // for the log
 Table g_next, g_shown;
 std::shared_mutex g_lock;
 std::atomic<bool> g_any{false};
@@ -257,9 +271,9 @@ bool applyHeld(uint8_t* skeleton, const Pose* pose, float weight, bool countStat
         return true;
     }
     // Safe per-part remap: handles both LOD changes (same parts, fewer active rows) AND attached/detached props or
-    // held weapons/grenades (a part added or removed). Each matching part (same part pointer & bone count) is applied
-    // atomically only if 100% of its currently active rows exist in the recorded pose, preventing partial-mesh stretching
-    // while keeping body/arm/hair animations running backwards across grenade throws and weapon switches.
+    // held weapons/grenades (a part added or removed). Each row of a matching part (same part pointer & bone count) that the
+    // pose has goes back; the others follow the nearest one that did, so that nothing stretches. Left whole to the game when
+    // one row was missing, the body walked on while its clothes went back.
     if (pose->boneIds && pose->parts && pose->boneIds->size() == pose->bones.size()) {
         // Build recorded bone-id -> recorded row index table (stack-allocated, max 4096).
         uint16_t recBoneToRow[4096];
@@ -274,7 +288,7 @@ bool applyHeld(uint8_t* skeleton, const Pose* pose, float weight, bool countStat
 
         uint16_t srcForRow[kMaxBones];
         for (int r = 0; r < count; r++) srcForRow[r] = kNoBone;
-        int partsMatched = 0, rowsMatched = 0;
+        int rowsMatched = 0;
         for (int cp = 0; cp < curPartCount; cp++) {
             const PartRef& cur = curParts[cp];
             const PartRef* rec = nullptr;
@@ -282,35 +296,21 @@ bool applyHeld(uint8_t* skeleton, const Pose* pose, float weight, bool countStat
                 if (rp.ptr == cur.ptr && rp.boneCount == cur.boneCount) { rec = &rp; break; }
             }
             if (!rec) continue;
-            // Verify 100% of this part's currently active rows are covered in the recorded pose before writing any of it.
-            bool partComplete = true;
-            int partActive = 0;
             for (int lb = 0; lb < cur.boneCount; lb++) {
                 const int curBid = cur.startBone + lb;
                 if (curBid >= bones) break;
                 const uint16_t curRow = map[curBid];
                 if (curRow >= static_cast<uint16_t>(count)) continue;
-                partActive++;
                 const int recBid = rec->startBone + lb;
-                if (recBid >= recTotalBones || recBoneToRow[recBid] == kNoBone) { partComplete = false; break; }
-            }
-            if (!partComplete || partActive == 0) continue;
-            for (int lb = 0; lb < cur.boneCount; lb++) {
-                const int curBid = cur.startBone + lb;
-                if (curBid >= bones) break;
-                const uint16_t curRow = map[curBid];
-                if (curRow >= static_cast<uint16_t>(count)) continue;
-                const uint16_t recRow = recBoneToRow[rec->startBone + lb];
+                const uint16_t recRow = recBid < recTotalBones ? recBoneToRow[recBid] : kNoBone;
+                if (recRow == kNoBone) continue;
                 if (srcForRow[curRow] == kNoBone) {
                     srcForRow[curRow] = recRow;
                     rowsMatched++;
                 }
             }
-            partsMatched++;
         }
-        // Require at least Part 0 (or all current rows when partsHash matches) to have matched completely.
-        const bool sameParts = curPartsHash == pose->partsHash;
-        if (rowsMatched > 0 && (sameParts ? rowsMatched == count : partsMatched > 0)) {
+        if (rowsMatched > 0) {
             uint16_t near_[kMaxBones];
             leaveBody(base, count, srcForRow, near_);
             for (int r = 0; r < count; r++) {
@@ -356,37 +356,68 @@ void fillFrame(uint8_t* skeleton, float* frame, const uint16_t* places, uint32_t
     }
 }
 
+// Each bone against its parent, from where the bones are.
+void workOutLocals(uint8_t* skeleton) {
+    const int count = *reinterpret_cast<int*>(skeleton + kCount), parts = *reinterpret_cast<int*>(skeleton + kParts);
+    int bones = 0;
+    for (int i = 0; i < parts && i < kMaxParts; i++) bones += *reinterpret_cast<uint16_t*>(*reinterpret_cast<uint8_t**>(skeleton + kPart + i * 8) + kPartBones);
+    const uint16_t* map = mapOf(skeleton, count);
+    float *base = rows(skeleton, count), *locBase = locals(skeleton);
+    for (int b = 0; b < bones; b++) {
+        if (map[b] >= count) continue;
+        const int parent = parentOf(skeleton, b);
+        if (parent < -1 || parent >= bones || (parent >= 0 && map[parent] >= count)) continue;
+        const float* p = parent < 0 ? base - kRow / 4 : base + static_cast<size_t>(map[parent]) * (kRow / 4);  // the root lies before the first
+        const float* o = base + static_cast<size_t>(map[b]) * (kRow / 4);
+        if (!validRow(p) || !validRow(o) || std::fabs(p[8]) < 0.01f || std::fabs(p[9]) < 0.01f || std::fabs(p[10]) < 0.01f) continue;
+        const Quat undo = back(turnOfRow(p)), q = undo * turnOfRow(o), d = undo * Quat{o[4] - p[4], o[5] - p[5], o[6] - p[6], 0} * turnOfRow(p);
+        const float turn[4] = {q.x, q.y, q.z, q.w}, place[3] = {d.x / p[8], d.y / p[9], d.z / p[10]};
+        float* l = locBase + static_cast<size_t>(map[b]) * (kRow / 4);
+        memcpy(l, turn, sizeof(turn));
+        memcpy(l + 4, place, sizeof(place));
+    }
+}
+
 // The animation's FRAME holds each bone against its parent; PLACES says where: six numbers a bone, the first for its place,
 // the second for its turn. Clothes and hair are worked out from the frame, not from the skeleton: left as the animation had
 // it, they would follow a body that is not the one shown.
 void tellClothes(uint8_t* skeleton, float* frame, const uint16_t* places) {
     __try {
-        const int count = *reinterpret_cast<int*>(skeleton + kCount), parts = *reinterpret_cast<int*>(skeleton + kParts);
-        int bones = 0;
-        for (int i = 0; i < parts && i < kMaxParts; i++) bones += *reinterpret_cast<uint16_t*>(*reinterpret_cast<uint8_t**>(skeleton + kPart + i * 8) + kPartBones);
-        const uint16_t* map = mapOf(skeleton, count);
-        float *base = rows(skeleton, count), *locBase = locals(skeleton);
-        for (int b = 0; b < bones; b++) {
-            if (map[b] >= count) continue;
-            const int parent = parentOf(skeleton, b);
-            if (parent < -1 || parent >= bones || (parent >= 0 && map[parent] >= count)) continue;
-            const float* p = parent < 0 ? base - kRow / 4 : base + static_cast<size_t>(map[parent]) * (kRow / 4);  // the root lies before the first
-            const float* o = base + static_cast<size_t>(map[b]) * (kRow / 4);
-            if (!validRow(p) || !validRow(o) || std::fabs(p[8]) < 0.01f || std::fabs(p[9]) < 0.01f || std::fabs(p[10]) < 0.01f) continue;
-            const Quat undo = back(turnOfRow(p)), q = undo * turnOfRow(o), d = undo * Quat{o[4] - p[4], o[5] - p[5], o[6] - p[6], 0} * turnOfRow(p);
-            const float turn[4] = {q.x, q.y, q.z, q.w}, place[3] = {d.x / p[8], d.y / p[9], d.z / p[10]};
-            float* l = locBase + static_cast<size_t>(map[b]) * (kRow / 4);
-            memcpy(l, turn, sizeof(turn));
-            memcpy(l + 4, place, sizeof(place));
-        }
+        workOutLocals(skeleton);
         fillFrame(skeleton, frame, places, 0xFFFFFFFFu);
         g_framed++;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
+// Floats of a skeleton's memory: its rows, then for each bone its row. 0 if it can't be.
+size_t sizeOf(uint8_t* skeleton) {
+    __try {
+        const int count = *reinterpret_cast<int*>(skeleton + kCount), parts = *reinterpret_cast<int*>(skeleton + kParts);
+        if (count <= 0 || count > kMaxBones || parts <= 0 || parts > kMaxParts) return 0;
+        size_t bones = 0;
+        for (int i = 0; i < parts; i++) bones += *reinterpret_cast<uint16_t*>(*reinterpret_cast<uint8_t**>(skeleton + kPart + i * 8) + kPartBones);
+        return static_cast<size_t>(2 * count + 1) * (kRow / 4) + (bones + 1) / 2;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+bool makeDouble(uint8_t* skeleton, const Pose* pose, uint8_t* head, float* memory, size_t floats) {
+    __try {
+        memcpy(head, skeleton, sizeof(Double::head));
+        memcpy(memory, *reinterpret_cast<float**>(skeleton), floats * sizeof(float));
+        *reinterpret_cast<float**>(head) = memory;
+        if (sizeOf(head) != floats || !applyHeld(head, pose, 1, false)) return false;
+        workOutLocals(head);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 // The game copies the frame for clothes and hair in a job of its own, before or after the skeleton is posed.
-struct Posed { uint8_t* skeleton; const uint16_t* places; const void* frame; };
+struct Posed { uint8_t* skeleton; const uint16_t* places; void* frame; uint32_t bytes; };  // BYTES: of a copy laid out the same, 0 not known yet
 std::unordered_map<const void*, Posed> g_owners;  // whose frames are whose, of those held
 std::mutex g_ownersLock;
 
@@ -396,23 +427,48 @@ bool heldPed(const uint8_t* skeleton) {
     return it != g_shown.end() && it->second.ped && it->second.weight >= 1;
 }
 
+// SKELETON in the pose held, null if none is. Never the game's own: when the clothes are worked out it has already put
+// what the animation says back in there, and they were told of somebody standing still.
+std::shared_ptr<Double> posed(uint8_t* skeleton) {
+    Held held;
+    {
+        std::shared_lock<std::shared_mutex> lock(g_lock);
+        const auto it = g_shown.find(skeleton);
+        if (it == g_shown.end() || !it->second.ped || it->second.weight < 1) return nullptr;
+        held = it->second;
+    }
+    std::call_once(held.worn->once, [&] {
+        const size_t floats = sizeOf(skeleton);
+        if (!floats) return;
+        held.worn->memory.resize(floats);
+        held.worn->ok = makeDouble(skeleton, held.pose.get(), held.worn->head, held.worn->memory.data(), floats);
+    });
+    return held.worn->ok ? held.worn : nullptr;
+}
+
 uint8_t onPoseJob(uint8_t* job) {
     if (g_any) {
         auto* skeleton = *reinterpret_cast<uint8_t**>(job + 0x30);
         if (heldPed(skeleton)) {
             std::lock_guard<std::mutex> lock(g_ownersLock);
-            g_owners[*reinterpret_cast<void**>(job + 0x40)] = {skeleton, *reinterpret_cast<const uint16_t**>(job + 0x38), *reinterpret_cast<void**>(job + 0x28)};
+            Posed& p = g_owners[*reinterpret_cast<void**>(job + 0x40)];
+            p = {skeleton, *reinterpret_cast<const uint16_t**>(job + 0x38), *reinterpret_cast<void**>(job + 0x28), p.skeleton == skeleton ? p.bytes : 0};
         }
     }
     return g_poseJob(job);
 }
 
-void fillGuarded(const Posed& p, float* to, uint32_t bytes) {
+void fillGuarded(uint8_t* skeleton, const uint16_t* places, float* to, uint32_t bytes) {
     __try {
-        fillFrame(p.skeleton, to, p.places, bytes);
+        fillFrame(skeleton, to, places, bytes);
         g_copied++;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+}
+bool tell(const Posed& p, void* to, uint32_t bytes) {
+    const auto worn = p.skeleton ? posed(p.skeleton) : nullptr;
+    if (worn) fillGuarded(worn->head, p.places, static_cast<float*>(to), bytes);
+    return worn != nullptr;
 }
 
 uint8_t onCopyJob(uint8_t* job) {
@@ -421,15 +477,86 @@ uint8_t onCopyJob(uint8_t* job) {
     auto* to = *reinterpret_cast<float**>(job + 0x28);
     const uint32_t bytes = *reinterpret_cast<uint32_t*>(job + 0x50);
     const bool plain = job[0x40] != 0;  // otherwise the copy is laid out differently
-    const uint8_t done = g_copyJob(job);
     Posed p{};
     {
         std::lock_guard<std::mutex> lock(g_ownersLock);
         const auto it = g_owners.find(owner);
+        if (it != g_owners.end()) {
+            if (plain) it->second.bytes = bytes;
+            p = it->second;
+        }
+    }
+    // A copy laid out otherwise can't be written in: what it is made from says the pose first.
+    if (!plain && p.frame && *reinterpret_cast<void**>(job + 0x30) == p.frame && tell(p, p.frame, 0xFFFFFFFFu)) g_clothSources++;
+    const uint8_t done = g_copyJob(job);
+    // Never into what the body itself is posed from next.
+    if (plain && to && to != p.frame) tell(p, to, bytes);
+    return done;
+}
+
+// How many of the skeleton's bones FRAME has elsewhere: over 1 cm or some 10 degrees away.
+int wrongBones(uint8_t* skeleton, const uint16_t* places, const float* frame, uint32_t bytes) {
+    __try {
+        const int count = *reinterpret_cast<int*>(skeleton + kCount), parts = *reinterpret_cast<int*>(skeleton + kParts);
+        if (count <= 0 || count > kMaxBones) return 0;
+        int bones = 0, wrong = 0;
+        for (int i = 0; i < parts && i < kMaxParts; i++) bones += *reinterpret_cast<uint16_t*>(*reinterpret_cast<uint8_t**>(skeleton + kPart + i * 8) + kPartBones);
+        const uint16_t* map = mapOf(skeleton, count);
+        const auto said = [&](uint16_t at) { return !(at & 0x8000) && at * 4u + 16u <= bytes && *reinterpret_cast<const uint32_t*>(frame + at) != 0xFFFFFFFFu; };
+        for (int b = 0; b < bones; b++) {
+            if (map[b] >= count) continue;
+            const float* l = locals(skeleton) + static_cast<size_t>(map[b]) * (kRow / 4);
+            const uint16_t place = places[b * 6], turn = places[b * 6 + 1];
+            if (!validRow(l)) continue;
+            bool off = false;
+            if (said(place)) for (int k = 0; k < 3; k++) off |= std::fabs(frame[place + k] - l[4 + k]) > 0.01f;
+            if (said(turn)) {
+                float dot = 0;
+                for (int k = 0; k < 4; k++) dot += frame[turn + k] * l[k];
+                off |= std::fabs(dot) < 0.996f;
+            }
+            wrong += off;
+        }
+        return wrong;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// Simulated clothes work out a skeleton of their own from a frame: it must say the pose too, or the trousers walk on their own.
+void dressCloth(uint8_t* job) {
+    Posed p{};
+    {
+        std::lock_guard<std::mutex> lock(g_ownersLock);
+        const auto it = g_owners.find(*reinterpret_cast<void**>(job + 0x58));
         if (it != g_owners.end()) p = it->second;
     }
-    // Never into what the body itself is posed from next.
-    if (plain && to && p.skeleton && to != p.frame && heldPed(p.skeleton)) fillGuarded(p, to, bytes);
+    auto* frame = *reinterpret_cast<float**>(job + 0x28);
+    const auto* layout = *reinterpret_cast<const uint8_t**>(job + 0x30);
+    const auto worn = p.skeleton && frame && layout ? posed(p.skeleton) : nullptr;
+    if (!worn) return;
+    const uint32_t bytes = *reinterpret_cast<const uint32_t*>(layout + 0x34);
+    if (frame != p.frame && bytes != p.bytes) {
+        g_clothOther++, g_clothBytes = static_cast<int>(bytes), g_bodyBytes = static_cast<int>(p.bytes);
+        return;
+    }
+    (frame == p.frame ? g_clothSame : g_clothCopies)++;
+    const int wrong = wrongBones(worn->head, p.places, frame, bytes);
+    if (wrong) g_clothWrong++;
+    int most = g_clothMost;
+    while (wrong > most && !g_clothMost.compare_exchange_weak(most, wrong)) {}
+    fillGuarded(worn->head, p.places, frame, bytes);
+}
+
+uint8_t onClothJob(uint8_t* job) {
+    if (g_any) dressCloth(job);
+    const float speed = g_clothSpeed;
+    float& step = *reinterpret_cast<float*>(job + kClothStep);
+    const float was = step;
+    if (speed >= 1 || !(was > 0) || was > kLongestStep) return g_clothJob(job);
+    g_clothGot = was, g_clothGave = step = std::min(was / speed, kLongestStep), g_clothJobs++;
+    const uint8_t done = g_clothJob(job);
+    step = was;
     return done;
 }
 
@@ -507,8 +634,13 @@ bool install(HMODULE module) {
                     "\x41\x57\x41\x56\x56\x57\x53\x48\x83\xec\x30\x48", 12) > 0)
         hookInstall(module, g_game + kCopyJob, reinterpret_cast<void*>(&onCopyJob), reinterpret_cast<void**>(&g_copyJob),
                     "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53", 12);
+    if (hookInstall(module, g_game + kClothJob, reinterpret_cast<void*>(&onClothJob), reinterpret_cast<void**>(&g_clothJob),
+                    "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53", 12) <= 0)
+        logLine("Rewind: the cloth's time is OFF");
     return true;
 }
+
+void clothTime(float speed) { g_clothSpeed = speed; }
 
 std::shared_ptr<const Pose> read(const Entity& e) {
     static Bone objBones[kMaxBones];
@@ -530,7 +662,7 @@ std::shared_ptr<const Pose> read(const Entity& e) {
 void hold(const Entity& e, std::shared_ptr<const Pose> pose, float weight) {
     if (!g_pass || !pose) return;
     bool ped = false;
-    if (const uint8_t* skeleton = skeletonGuarded(e, &ped)) g_next[skeleton] = {std::move(pose), weight, ped};
+    if (const uint8_t* skeleton = skeletonGuarded(e, &ped)) g_next[skeleton] = {std::move(pose), weight, ped, std::make_shared<Double>()};
 }
 
 static void applyDirectGuarded(uint8_t* skeleton, const Pose* pose) {
@@ -553,6 +685,45 @@ void show() {
     if (g_any) return;
     std::lock_guard<std::mutex> owners(g_ownersLock);
     g_owners.clear();
+}
+
+struct Drift { int frames, compared, off, worstBone; float worst; Bone want, got; int bad[kMaxBones]; };
+static Drift g_drift;
+
+void watch(const Entity& e) {
+    const uint8_t* skeleton = skeletonGuarded(e);
+    std::shared_ptr<const Pose> want;
+    {
+        std::shared_lock<std::shared_mutex> lock(g_lock);
+        const auto it = g_shown.find(skeleton);
+        if (!skeleton || it == g_shown.end() || it->second.weight < 1) return;
+        want = it->second.pose;
+    }
+    g_drift.frames++;
+    const auto got = read(e);
+    if (!got || !want->boneIds || got->layout != want->layout || got->bones.size() != want->bones.size()) return;
+    g_drift.compared++;
+    bool off = false;
+    for (size_t i = 0; i < got->bones.size(); i++) {
+        const Bone &a = want->bones[i], &b = got->bones[i];
+        if (unread(a) || unread(b)) continue;
+        const float x = a.p[0] - b.p[0], y = a.p[1] - b.p[1], z = a.p[2] - b.p[2], d = std::sqrt(x * x + y * y + z * z);
+        if (d > 0.01f) off = true, g_drift.bad[i]++;
+        if (d > g_drift.worst) g_drift.worst = d, g_drift.worstBone = (*got->boneIds)[i], g_drift.want = a, g_drift.got = b;
+    }
+    g_drift.off += off;
+}
+
+std::string drift() {
+    char text[720];
+    int rows = 0, first = -1;
+    for (int i = 0; i < kMaxBones; i++) if (g_drift.bad[i]) rows++, first = first < 0 ? i : first;
+    const Drift& d = g_drift;
+    snprintf(text, sizeof(text), "%d frames, %d compared, %d off by over 1 cm, %d rows (first %d), worst %.3f m bone %d wanted %.2f %.2f %.2f got %.2f %.2f %.2f; cloth worked out %d times, last step %.5f s made %.5f; its frames: body's %d, copies %d, laid out otherwise %d (%d bytes, body %d), sources told %d, wrong %d (up to %d bones)",
+             d.frames, d.compared, d.off, rows, first, d.worst, d.worstBone, d.want.p[0], d.want.p[1], d.want.p[2], d.got.p[0], d.got.p[1], d.got.p[2], g_clothJobs.exchange(0), g_clothGot.load(), g_clothGave.load(), g_clothSame.exchange(0), g_clothCopies.exchange(0),
+             g_clothOther.exchange(0), g_clothBytes.load(), g_bodyBytes.load(), g_clothSources.exchange(0), g_clothWrong.exchange(0), g_clothMost.exchange(0));
+    g_drift = {};
+    return text;
 }
 
 Stats stats() { return {g_passes.exchange(0), g_applied.exchange(0), g_remapped.exchange(0), g_other.exchange(0), g_wheeled.exchange(0), g_followed.exchange(0), g_framed.exchange(0), g_copied.exchange(0)}; }

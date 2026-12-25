@@ -3,6 +3,8 @@
 #include "world.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -218,7 +220,7 @@ int around(int kind, const Vector3& here, float radius, Near* out, int cap) {
 
 struct Place {
     uint32_t slot = 0;  // the slot's flags, which change when it is used again
-    bool near_ = false;
+    bool around = false;
     uint16_t broken = 0;
     int16_t groups = -1;
     float x = 0, y = 0, z = 0;
@@ -357,16 +359,28 @@ static uint8_t entityTypeOf(uint8_t* ent) {
     }
 }
 
-// Does ITEM hang on something? ON: what, when that is a vehicle or an object, and PARENT and CHILD the two matrices.
-static bool attached(uint8_t* game, uint8_t* item, uint8_t** on, float* parent, float* child) {
+// Does ITEM hang on something? ON: what (vehicle, ped or object). For peds, reads the exact bone index and local
+// offset/quaternion from the attachment component (+0xC0/+0xD0/+0xE0); for vehicles/objects, uses parent/child matrices.
+static bool attached(uint8_t* game, uint8_t* item, uint8_t** on, Mount* mount) {
     __try {
         auto* c = reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kAttachOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
         if (!c || !c[0x14C]) return false;
         auto* holder = *reinterpret_cast<uint8_t**>(c + 0x10);
-        if (!holder || (holder[0x30] != 2 && holder[0x30] != 4)) return true;
-        memcpy(parent, holder + 0x40, 64);
-        memcpy(child, item + 0x40, 64);
+        if (!holder || (holder[0x30] != 2 && holder[0x30] != 3 && holder[0x30] != 4)) return true;
         *on = holder;
+        if (holder[0x30] == 3) {
+            mount->bone = *reinterpret_cast<const int32_t*>(c + 0xC0);
+            const auto* p = reinterpret_cast<const float*>(c + 0xD0);
+            const auto* q = reinterpret_cast<const float*>(c + 0xE0);
+            mount->pos = Vector3{p[0], p[1], p[2]};
+            mount->rot = eulerFromQuat(q);
+            if (!allFinite(p, 3) || !allFinite(q, 4)) *on = nullptr;
+        } else {
+            alignas(16) float parent[16], child[16];
+            memcpy(parent, holder + 0x40, 64);
+            memcpy(child, item + 0x40, 64);
+            *mount = relative(parent, child);
+        }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         *on = nullptr;
@@ -385,7 +399,7 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
     // After a pause or a rewind nobody knows when the new ones came.
     const bool followed = looked >= 0 && clock > looked && clock - looked < 0.5;
     // Where things lay in the undone future is not where they come from.
-    if (clock < looked) for (Place& p : last) p.near_ = false;
+    if (clock < looked) for (Place& p : last) p.around = false;
     looked = clock;
     last.resize(pool.capacity);
     const bool canResolve = hasFragRefFns(game);
@@ -404,24 +418,22 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
         const Place before = last[i];
         uint16_t broken = 0;
         bool isFrag = false;
-        const bool near_ = looseAt(game, item, here, radius, at, mat, &broken, &isFrag);
+        const bool around = looseAt(game, item, here, radius, at, mat, &broken, &isFrag);
         Place cur{};
         cur.slot = flags;
-        cur.near_ = near_;
+        cur.around = around;
         cur.broken = broken;
-        cur.groups = near_ ? fragGroups(item) : -1;
+        cur.groups = around ? fragGroups(item) : -1;
         if (cur.groups < 0 && before.slot == flags) cur.groups = before.groups;  // unknown for a moment while it breaks
         cur.x = at[0], cur.y = at[1], cur.z = at[2];
         memcpy(cur.mat, mat, sizeof(mat));
         cur.born = before.slot == flags ? before.born : (followed ? clock : -1.0);
         last[i] = cur;
-        if (!near_) continue;
-        alignas(16) float parent[16], child[16];
-        const bool hangs = attached(game, item, &last[i].on, parent, child);
-        if (last[i].on) last[i].mount = relative(parent, child);
+        if (!around) continue;
+        const bool hangs = attached(game, item, &last[i].on, &last[i].mount);
         if (hangs || found >= cap) continue;
 
-        const bool freshSlot = !before.near_ || before.slot != flags;
+        const bool freshSlot = !before.around || before.slot != flags;
         if (freshSlot) {
             if (!followed) continue;
             // Catch broken-off fragment pieces AND freshly-broken map props on their very first frame
@@ -491,8 +503,16 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
             }
         }
         // The handle comes from the slot the holder still has: if it is gone, there is nothing to hang on again.
-        if (before.on && followed && handleOf(game, before.on, kFind, &out[found].mount.on)) {
-            out[found].mount.pos = before.mount.pos, out[found].mount.rot = before.mount.rot;
+        if (before.on && followed) {
+            bool gotHolder = handleOf(game, before.on, kFind, &out[found].mount.on);
+            if (!gotHolder && made < allowance && handleOf(game, before.on, kMake, &out[found].mount.on)) {
+                gotHolder = true;
+                made++, g_made++;
+            }
+            if (gotHolder) {
+                out[found].mount.bone = before.mount.bone;
+                out[found].mount.pos = before.mount.pos, out[found].mount.rot = before.mount.rot;
+            }
         }
         found++;
         if (isNew) made++, g_made++;
@@ -520,7 +540,7 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
         uint16_t broken = 0;
         bool isFrag = false;
         if (!looseAt(game, ownerEnt, here, radius * 1.5f, at, mat, &broken, &isFrag)) continue;
-        const bool haveLast = last[idx].near_ && last[idx].slot == flags;
+        const bool haveLast = last[idx].around && last[idx].slot == flags;
         out[found].e = pe;
         out[found].before = haveLast ? Vector3{last[idx].x, last[idx].y, last[idx].z} : Vector3{at[0], at[1], at[2]};
         out[found].beforeRot = eulerFromMatrix(haveLast ? last[idx].mat : mat);
@@ -720,6 +740,151 @@ static uint8_t onPieceUpdate(uint8_t* entry, float dt, uint32_t flag) {
     return alive;
 }
 
+// How deep a point of a cloth lies in a zone. The game looks for the axis it is furthest along, finds none when the point is not a
+// number, and reads far outside its stack: it crashed there on letting go in a crowd. hookInstall can't read how that function
+// starts, so the fault itself is caught, at that one instruction: the point is in no zone, and the function ends.
+constexpr size_t kInZoneFault = 0x5068E66, kInZoneEnd = 0x5068BDB;
+static std::atomic<int> g_badCloth{0};
+static void* g_faults;
+
+static LONG CALLBACK onFault(EXCEPTION_POINTERS* e) {
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || e->ContextRecord->Rip != reinterpret_cast<DWORD64>(g_game + kInZoneFault)) return EXCEPTION_CONTINUE_SEARCH;
+    *reinterpret_cast<float*>(e->ContextRecord->R8) = 0;  // how far in: not at all
+    e->ContextRecord->Rip = reinterpret_cast<DWORD64>(g_game + kInZoneEnd);
+    g_badCloth++;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+void uninstall() {
+    if (g_faults) RemoveVectoredExceptionHandler(g_faults);
+    g_faults = nullptr;
+}
+
+int badCloth() { return g_badCloth.exchange(0); }
+
+// How loud a sound is in each of 8 or 12 speakers, from where it comes. The game looks for the side of a box that way: with no
+// direction (the sound is right where it is heard from, or nowhere) it finds none, side -1, and reads far outside its stack. It
+// crashed there twice in a rewind.
+// shortcut: the layouts of 2 and 6 speakers have their own functions, not guarded; do the same if one ever crashes.
+constexpr size_t kSpeakers = 0x1B330;
+using Speakers = void (*)(void*, const float*);
+static Speakers g_speakers;
+static std::atomic<int> g_badSounds{0};
+
+static void onSpeakers(void* out, const float* from) {
+    if (isDirection(from)) return g_speakers(out, from);
+    g_badSounds++;
+    alignas(16) static const float ahead[4] = {0, 1, 0, 0};
+    g_speakers(out, ahead);
+}
+
+int badSounds() { return g_badSounds.exchange(0); }
+
+// A list the game keeps: the first one, then each one's next, back to the list's own end. Read as 0x28E0010 does to find one.
+constexpr size_t kEffects = 0xAB76268, kEffectsEnd = 0xAB76270, kEffectNext = 0x108;
+
+int screenEffects(uint32_t* out, int cap) {
+    size_t size = 0;
+    if (getGameVersion() != 1794606036) return 0;
+    auto* game = static_cast<uint8_t*>(getGameImage(&size));
+    if (!game || size <= kEffectsEnd) return 0;
+    int found = 0;
+    __try {
+        auto* fx = *reinterpret_cast<uint8_t**>(game + kEffects);
+        for (; fx && fx != game + kEffectsEnd && found < cap; fx = *reinterpret_cast<uint8_t**>(fx + kEffectNext)) out[found++] = ***reinterpret_cast<uint32_t***>(fx);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return found;
+}
+
+// The marks on the ground (burns, blood, bullet holes): the game keeps how many seconds old each is, and takes away at its next
+// look those with the lowest bit of their flags set, as REMOVE_DECALS_IN_RANGE (0x1785BF0) does. Those on a car or somebody are left.
+constexpr size_t kMarks = 0xA226BF0, kMarkCount = 0xA226BE4, kMark = 0x290, kMarkPlace = 0x70, kMarkClass = 0xC7, kMarkAge = 0xD4, kMarkFlags = 0x25C;
+constexpr uint32_t kMostMarks = 4096;
+static std::vector<GroundMark> g_marks;
+
+template <class F>
+static int eachMark(F f) {
+    size_t size = 0;
+    if (getGameVersion() != 1794606036) return 0;
+    auto* game = static_cast<uint8_t*>(getGameImage(&size));
+    if (!game || size <= kMarks) return 0;
+    int removed = 0;
+    __try {
+        const uint32_t count = std::min(*reinterpret_cast<uint32_t*>(game + kMarkCount), kMostMarks);
+        for (uint32_t i = 0; i < count; i++) {
+            uint8_t* m = game + kMarks + i * kMark;
+            if (*reinterpret_cast<void**>(m) || (m[kMarkClass] & 0xFE) == 2 || (m[kMarkFlags] & 1)) continue;
+            const auto* p = reinterpret_cast<const float*>(m + kMarkPlace);
+            if (f(p[0], p[1], p[2], *reinterpret_cast<const float*>(m + kMarkAge))) m[kMarkFlags] |= 1, removed++;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return removed;
+}
+
+void rememberMarks(double clock) {
+    static GroundMark found[kMostMarks];
+    int n = 0;
+    eachMark([&](float x, float y, float z, float age) { found[n++] = {x, y, z, clock - age}; return false; });
+    g_marks.assign(found, found + n);
+}
+
+int undoMarks(double cursor) {
+    return eachMark([&](float x, float y, float z, float) { return markUndone(g_marks, x, y, z, cursor); });
+}
+
+// What fire blackens is not a mark: a table of 2048, each one's use in a bit and its number in 16. Nothing of the game's takes one
+// away by place (REMOVE_DECALS_IN_RANGE does not see them). Those with kBurnOfMap come and go with the map: left alone.
+// shortcut: an undone one is sunk under the ground and keeps its place, as every burn does until the game ends; release it properly if 2048 ever run out.
+constexpr size_t kBurns = 0xAB4E8A0, kBurnUsed = 0xAB4E8A8, kBurnMade = 0xAB4E8B8, kBurnRoom = 0xAB4E8C0, kBurn = 0x120;
+constexpr size_t kBurnPlace = 0x10, kBurnBounds = 0xD0, kBurnFlags = 0xB4;
+constexpr uint8_t kBurnOfMap = 0x80;
+constexpr uint32_t kMostBurns = 2048;
+constexpr float kSunk = -5000;
+static Burn g_burns[kMostBurns];
+
+template <class F>
+static void eachBurn(F f) {
+    size_t size = 0;
+    if (getGameVersion() != 1794606036) return;
+    auto* game = static_cast<uint8_t*>(getGameImage(&size));
+    if (!game || size <= kBurnRoom + 4 || *reinterpret_cast<uint32_t*>(game + kBurnRoom) != kMostBurns) return;
+    __try {
+        auto* burns = *reinterpret_cast<uint8_t**>(game + kBurns);
+        const auto* used = *reinterpret_cast<const uint32_t**>(game + kBurnUsed);
+        const auto* made = *reinterpret_cast<const uint16_t**>(game + kBurnMade);
+        if (!burns || !used || !made) return;
+        for (uint32_t i = 0; i < kMostBurns; i++)
+            if (used[i / 32] >> (i % 32) & 1 && !(burns[i * kBurn + kBurnFlags] & kBurnOfMap)) f(burns + i * kBurn, g_burns[i], made[i]);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void watchBurns(double clock) {
+    static bool known = false;  // those there before the first look are older than anything
+    eachBurn([&](uint8_t*, Burn& b, uint16_t made) { seeBurn(b, made, known ? clock : -1); });
+    known = true;
+}
+
+int undoBurns(double cursor, const std::vector<Vector3>* around, float radius) {
+    int undone = 0;
+    eachBurn([&](uint8_t* burn, Burn& b, uint16_t made) {
+        auto* p = reinterpret_cast<float*>(burn + kBurnPlace);
+        if (p[2] == kSunk || !burnUndone(b, made, cursor)) return;
+        bool wanted = !around;
+        for (size_t i = 0; around && i < around->size() && !wanted; i++) {
+            const float x = p[0] - (*around)[i].x, y = p[1] - (*around)[i].y, z = p[2] - (*around)[i].z;
+            wanted = x * x + y * y + z * z <= radius * radius;
+        }
+        if (!wanted) return;
+        p[2] = kSunk;
+        reinterpret_cast<float*>(burn + kBurnBounds)[2] = kSunk;
+        undone++;
+    });
+    return undone;
+}
+
 bool install(HMODULE module) {
     size_t size = 0;
     if (getGameVersion() != 1794606036) return false;
@@ -731,6 +896,10 @@ bool install(HMODULE module) {
         hookInstall(module, game + kPieceUpdate, reinterpret_cast<void*>(&onPieceUpdate), reinterpret_cast<void**>(&g_pieceUpdate),
                     "\x41\x56\x56\x57\x53\x48\x83\xec\x38\xc5\xf8\x29", 12);
     }
+    if (hookInstall(module, game + kSpeakers, reinterpret_cast<void*>(&onSpeakers), reinterpret_cast<void**>(&g_speakers), "\x56\x57\x53\x48\x81\xec\x20\x01\x00\x00\x48\x8d", 12) <= 0)
+        logLine("Rewind: the sound guard is OFF");
+    if (!g_faults && !memcmp(game + kInZoneFault, "\xc5\xfa\x10\x5c\x94\x10\xc5\xe2\x5e\x1c\x94\xc5", 12)) g_faults = AddVectoredExceptionHandler(1, &onFault);
+    if (!g_faults) logLine("Rewind: the cloth guard is OFF");
     return hookInstall(module, game + kBulletDtor, reinterpret_cast<void*>(&onBulletDtor),
                        reinterpret_cast<void**>(&g_bulletDtor),
                        "\x41\x56\x56\x57\x53\x48\x83\xec\x28\x48\x89\xce", 12) > 0;

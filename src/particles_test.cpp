@@ -179,6 +179,9 @@ int main() {
     CHECK(g_killed == 1);
     update(late, 0.04f, nullptr, nullptr);
     CHECK(g_killed == 1);
+    destroy(late);  // it never was: not kept, or its light goes on shining
+    CHECK(g_destroyed == 1);
+    g_destroyed = 0;
     particles::clock(103);
     CHECK(particles::stats().held == 0);
     destroy(e);

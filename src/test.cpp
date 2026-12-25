@@ -191,6 +191,10 @@ int main() {
     const Vector3 backRot = eulerFromMatrix(matA);
     basisOf(backRot, matB);
     check("eulerFromMatrix round-trips order-2 basis", !basisTurned(matA, matB, 0.99999f));
+    const Quat sampleQ = turnOf(sampleRot);
+    const float qArr[4] = {sampleQ.x, sampleQ.y, sampleQ.z, sampleQ.w};
+    basisOf(eulerFromQuat(qArr), matB);
+    check("eulerFromQuat round-trips order-2 basis", !basisTurned(matA, matB, 0.99999f));
     const Vector3 gimbalRot{1.5707963f, 0.0f, 1.1f};
     basisOf(gimbalRot, matA);
     basisOf(eulerFromMatrix(matA), matB);
@@ -209,6 +213,33 @@ int main() {
     sign.add(a, s0), sign.add(a, s1), sign.add(a, s2);
     check("multi-piece sign tracks incremental breaks",
           sign.at(a, 0.5)->brokenParts == 0 && sign.at(a, 1.7)->brokenParts == 1 && sign.at(a, 2.0)->brokenParts == 2);
+
+    const std::deque<Shot> shots{{1, {0, 0, 0}, {0, 0, 3.0f}, 50}, {2, {2, 0, 0}, {0, 0, -3.0f}, 60}, {3, {90, 0, 0}, {}, 60}};
+    const Shot half = shotAt(shots, 1.5);
+    check("the view of then, between two frames, turning the short way", std::fabs(half.pos.x - 1) < 1e-4f && std::fabs(half.fov - 55) < 1e-3f && std::fabs(half.rot.z) > 3.1f);
+    check("a camera cut is not travelled through", shotAt(shots, 2.9).pos.x == 2 && shotAt(shots, 0).pos.x == 0 && shotAt(shots, 9).pos.x == 90);
+
+    std::vector<Seen> seen;
+    for (double t = 1; t < 2; t += 0.05) see(seen, 7, t);
+    see(seen, 7, 5);
+    check("a flash is there only while it lasted, and again when it came back", seen.size() == 2 && !wasThere(seen, 7, 0.9) && wasThere(seen, 7, 1.5) && !wasThere(seen, 7, 3) && wasThere(seen, 7, 5) && !wasThere(seen, 8, 1.5));
+
+    const float good[4] = {1, 2, 3, NAN}, endless[3] = {1, INFINITY, 3};
+    check("a place that is not a number is told from a real one", allFinite(good, 3) && !allFinite(good, 4) && !allFinite(endless, 3));
+
+    const std::vector<GroundMark> burns = {{1, 2, 3, 10}};
+    check("a burn goes when its moment is undone, and so does one made meanwhile", markUndone(burns, 1, 2, 3, 9) && !markUndone(burns, 1, 2, 3, 11) && markUndone(burns, 4, 2, 3, 11));
+
+    Burn burnt;
+    seeBurn(burnt, 3, 10);
+    seeBurn(burnt, 3, 12);
+    const bool aged = burnUndone(burnt, 3, 9) && !burnUndone(burnt, 3, 11);
+    const bool other = burnUndone(burnt, 4, 11);  // same place, another burn
+    seeBurn(burnt, 4, 20);
+    check("a scorch keeps its first moment, and its place can hold another later", aged && other && burnUndone(burnt, 4, 19) && !burnUndone(burnt, 4, 21));
+
+    const float ahead[3] = {0, 1, 0}, nowhere[3] = {0, 0, 0};
+    check("a sound from nowhere has no direction", isDirection(ahead) && !isDirection(nowhere) && !isDirection(endless));
 
     printf("%d failed\n", failed);
     return failed != 0;
