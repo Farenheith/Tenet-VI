@@ -18,8 +18,9 @@ Current version: **v0.8.7** (still in testing). Every version is in the [changel
 1. Back up your saves.
 2. Start the game once with VODKA, then close it.
 3. Unzip ViceHook and run its `install.bat`.
-4. Copy `Rewind.asi` into VODKA's `mods` folder, next to `ViceHook.dll`.
-5. Start the game.
+4. Download `Rewind-v0.8.7.zip` from the [Releases page](https://github.com/Wilnox23/Tenet-VI/releases) and unzip it.
+5. Copy only `Rewind.asi` into VODKA's `mods` folder, next to `ViceHook.dll`.
+6. Start the game.
 
 To uninstall, delete `Rewind.asi` from `mods`.
 
