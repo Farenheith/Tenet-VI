@@ -1,4 +1,5 @@
 #include "main.h"
+#include "natives.h"
 
 #include "world.h"
 
@@ -885,6 +886,18 @@ int undoBurns(double cursor, const std::vector<Vector3>* around, float radius) {
     return undone;
 }
 
+// One frame of a stand-in's fade: how far at +4, up to 1, over the seconds at +8. True once over: its caller, 0x5462180, then takes the
+// stand-in away and shows the real thing (module 30 of the visibility).
+constexpr size_t kStandInFade = 0xA9A070;
+std::atomic<bool> g_swapAtOnce{false};
+bool (*g_standInFade)(void*, float*) = nullptr;
+bool onStandInFade(void* instances, float* fade) {
+    if (g_swapAtOnce) fade[1] = 1;
+    return g_standInFade(instances, fade);
+}
+
+void swapStandInsAtOnce(bool on) { g_swapAtOnce = on; }
+
 bool install(HMODULE module) {
     size_t size = 0;
     if (getGameVersion() != 1794606036) return false;
@@ -896,6 +909,8 @@ bool install(HMODULE module) {
         hookInstall(module, game + kPieceUpdate, reinterpret_cast<void*>(&onPieceUpdate), reinterpret_cast<void**>(&g_pieceUpdate),
                     "\x41\x56\x56\x57\x53\x48\x83\xec\x38\xc5\xf8\x29", 12);
     }
+    if (hookInstall(module, game + kStandInFade, reinterpret_cast<void*>(&onStandInFade), reinterpret_cast<void**>(&g_standInFade), "\x41\x56\x56\x57\x53\x48\x83\xec\x68\xc5\x78\x29", 12) <= 0)
+        logLine("Rewind: cars made again will be see-through, the game's fade could not be reached");
     if (hookInstall(module, game + kSpeakers, reinterpret_cast<void*>(&onSpeakers), reinterpret_cast<void**>(&g_speakers), "\x56\x57\x53\x48\x81\xec\x20\x01\x00\x00\x48\x8d", 12) <= 0)
         logLine("Rewind: the sound guard is OFF");
     if (!g_faults && !memcmp(game + kInZoneFault, "\xc5\xfa\x10\x5c\x94\x10\xc5\xe2\x5e\x1c\x94\xc5", 12)) g_faults = AddVectoredExceptionHandler(1, &onFault);
@@ -1044,6 +1059,76 @@ bool engineOn(const Entity& e) {
     static uint8_t* game = engineGame();
     return game && engineIn(game, &e);
 }
+
+// A vehicle's lights are up to 64 groups, each with a name: a bit each at +0x20 for those that are on, at +0x28 for those held so.
+constexpr size_t kLightsOf = 0x4E9DBE0, kLightGroup = 0x6BEE0, kSetLights = 0x6C4F0, kGroupsOn = 0x20, kGroupCount = 0x6C;
+constexpr uint64_t kHeadlights = 0xE3A0BAC9C6A2C4F2;
+
+static uint8_t* lightsGame() {
+    size_t size = 0;
+    auto* g = getGameVersion() == 1794606036 ? static_cast<uint8_t*>(getGameImage(&size)) : nullptr;
+    if (g && !memcmp(g + kLightsOf, "\x89\xc8\x25\x00\x00\x3e\x00\x3d\x00\x00\x04\x00", 12) && !memcmp(g + kLightGroup, "\x56\x44\x8b\x0d", 4) &&
+        !memcmp(g + kSetLights, "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53\x48\x81\xec\x18", 16) &&
+        !memcmp(g + kEntityOf, "\x41\x57\x41\x56\x41\x54\x56\x57\x53\x48\x83\xec\x38", 13)) return g;
+    logLine("Rewind: the headlights are OFF");
+    return nullptr;
+}
+
+static uint8_t* lightsIn(uint8_t* game, const Entity* e) {
+    auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+    return item && item[0x30] == 2 ? reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kLightsOf)(*reinterpret_cast<uint32_t*>(item + 0x9C)) : nullptr;
+}
+
+static bool lightsOnIn(uint8_t* game, const Entity* e) {
+    __try {
+        const uint8_t* lights = lightsIn(game, e);
+        const uint32_t group = reinterpret_cast<uint32_t (*)(uint32_t)>(game + kLightGroup)(static_cast<uint32_t>(kHeadlights));
+        return lights && group < 64 && *reinterpret_cast<const uint64_t*>(lights + kGroupsOn) >> group & 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+static void setLightsIn(uint8_t* game, const Entity* e, bool on, bool keep) {
+    __try {
+        uint8_t* lights = lightsIn(game, e);
+        alignas(16) uint8_t whenDone[0x70] = {};  // a callback: none
+        // 4: on behalf of a script, as SET_VEHICLE_LIGHTS, which can only keep them for ever.
+        if (lights) reinterpret_cast<void (*)(uint8_t*, const uint64_t*, uint8_t, uint8_t, uint8_t, uint8_t, uint32_t, uint32_t, void*, uint8_t)>(game + kSetLights)(lights, &kHeadlights, 4, on, 1, keep, 0, 0, whenDone, 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+static uint8_t* const& lightsCode() {
+    static uint8_t* game = lightsGame();
+    return game;
+}
+
+static bool hasLightsIn(uint8_t* game, const Entity* e) {
+    __try {
+        const uint8_t* lights = lightsIn(game, e);
+        return !lights || *reinterpret_cast<const uint32_t*>(lights + kGroupCount);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true;
+    }
+}
+bool hasLights(const Entity& e) { return !lightsCode() || hasLightsIn(lightsCode(), &e); }
+std::vector<uint32_t> partsOf(const Entity& car) {
+    uint32_t parts[256];
+    return {parts, parts + std::clamp(getVehicleParts(car, parts, 256), 0, 256)};
+}
+
+void dress(const Entity& made, const std::vector<uint32_t>& parts) {
+    for (const ULONGLONG until = GetTickCount64() + 1500; ENTITY::DOES_ENTITY_EXIST(made) && !hasLights(made) && GetTickCount64() < until;) WAIT(0);
+    if (parts.empty() || !ENTITY::DOES_ENTITY_EXIST(made)) return;
+    const std::vector<uint32_t> has = partsOf(made);
+    const auto in = [](const std::vector<uint32_t>& list, uint32_t p) { return std::find(list.begin(), list.end(), p) != list.end(); };
+    for (size_t i = 1; i < has.size(); i++) if (!in(parts, has[i])) removeVehiclePart(made, has[i]);
+    for (size_t i = 1; i < parts.size(); i++) if (!in(has, parts[i])) addVehiclePart(made, parts[i]);
+}
+
+bool lightsOn(const Entity& e) { return lightsCode() && lightsOnIn(lightsCode(), &e); }
+void setLights(const Entity& e, bool on, bool keep) { if (lightsCode()) setLightsIn(lightsCode(), &e, on, keep); }
 
 float fuel(const Entity& e) {
     static uint8_t* game = engineGame();

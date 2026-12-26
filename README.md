@@ -1,89 +1,77 @@
-# Tenet-VI — Mod de retour dans le temps pour GTA VI
+# Tenet-VI: rewind time in GTA VI
 
-Rembobine le monde du jeu en temps réel (temps × -1, caméra libre, sans vidéo enregistrée) jusqu'à **15 secondes** en arrière en maintenant **L3 + R3** à la manette Xbox (ou **Page Down** au clavier). *(Binaire produit : `Rewind.asi`.)*
+**English** | [Français](./README.fr.md)
 
-> **Journal complet des versions :** voir [CHANGELOG.md](./CHANGELOG.md).
+Hold a button and the whole world runs backwards, live, for up to **15 seconds**: you, the people, the traffic, explosions, sound, police. It is not a video: you can look around while it happens, and play on from wherever you let go. The mod is one file, `Rewind.asi`.
 
----
+Current version: **v0.8.7** (still in testing). Every version is in the [changelog](./CHANGELOG.md).
 
-## Prérequis
+> Offline story mode only.
 
-- **Jeu :** Grand Theft Auto VI (build Xbox Series `1.0.2.1` / version `1794606036`) sous VODKA.
-- **Hook :** ViceHook `0.31.0` ou plus récent.
-- **Compilateur :** Visual Studio 2022 (MSVC x64) + CMake 3.21+.
-- **Mode :** Solo hors ligne uniquement.
+## What you need
 
-## Commandes en jeu
+- Grand Theft Auto VI, Xbox Series build `1.0.2.1`, running in VODKA (tested with 0.9.2)
+- [ViceHook](https://github.com/0x000NULL/vicehook/releases) `0.31.0` or newer
 
-| Action | Manette Xbox | Clavier |
+## Install
+
+1. Back up your saves.
+2. Start the game once with VODKA, then close it.
+3. Unzip ViceHook and run its `install.bat`.
+4. Copy `Rewind.asi` into VODKA's `mods` folder, next to `ViceHook.dll`.
+5. Start the game.
+
+To uninstall, delete `Rewind.asi` from `mods`.
+
+## Controls
+
+| Action | Xbox controller | Keyboard |
 |---|---|---|
-| Rembobiner (maintenir 0,3 s) | **L3 + R3** | **Page Down** |
-| Recharger le mod à chaud | — | **P** *(selon `ViceHook.ini`)* |
+| Rewind (hold) | **LB + RB**, pressed together | **Page Down** |
 
----
+Let go to play on from there.
 
-## État actuel des fonctionnalités (`v0.7.5`)
+## What goes back
 
-> Ce tableau reflète l'état courant. L'historique détaillé et les mesures sont dans [CHANGELOG.md](./CHANGELOG.md).
+| | State |
+|---|---|
+| You, people and vehicles: places, speeds, animations, clothes, wheels | Works |
+| Deaths, falls, wounds, damaged vehicles | Works |
+| Traffic the game had already removed: made again, with its drivers | Works, some cars get lost |
+| Explosions, fire, smoke, burns, marks on the ground | Works |
+| Grenades, sticky bombs, rockets, bullets and ammo | Works |
+| Broken or moved objects (signs, posts, fences) | Works |
+| Police: stars and what they know about you | Works |
+| Sound, played backwards | Works |
+| Trains, motorcycles and bicycles, parachutes | Written, not checked enough |
+| Criminal profile and relationship | Does not work yet |
+| Rewinding after you die | Not done |
 
-| Domaine | État | Détails |
+## Known problems
+
+- **Other mods that change animations** (Kerosene, for one) use the same place in the game. The rewind then runs without animations: people slide. Remove the other mod to get them back. `ViceHook.log` says `Bones OFF` when this happens.
+- The frame rate drops during a rewind, mostly after driving fast.
+- The game has crashed a few times during testing, without a proven cause.
+
+If it crashes, open an issue with `mods/ViceHook.log` and `mods/ViceHook-crash.txt`, copied **before** you start the game again. Remove your Windows user name from them first: the paths can contain it.
+
+## Visual effect
+
+`Rewind-effet.txt` is created next to `Rewind.asi` the first time, and read again at every rewind (French key names are also accepted):
+
+| Key | What it sets | Values |
 |---|---|---|
-| Joueur, passants, voitures (positions / vitesses) | ✅ Fonctionne | Pool de handles dynamique, priorisation par distance, fluidité `1–5 ms`. |
-| Animations & tissus simulés (corps, habits, cheveux, oiseaux, parachutes) | ✅ / 🚧 | Remappage os par os et part par part, `locals` + `scale` + `kPostPass`, tissus simulés remis à temps réel avec copie du squelette rembobiné (validé sur le joueur), vol des oiseaux et parachutes. |
-| Roues (braquage, rotation) & vélos/motos | ✅ Voitures / 🚧 deux-roues | Roues des voitures validées en jeu ; vélos et motos à vérifier. |
-| Résurrection des passants & chutes (ragdoll) | ✅ Fonctionne | Arrêt propre en pleine animation au relâchement. |
-| Munitions, balles & projectiles en vol / explosés | ✅ Fonctionne | Retour 3D des projectiles explosés, traînée des balles (`CBullet::~CBullet`), munitions et chargeur restaurés. |
-| Fumée et feu (CPU) | ✅ Fonctionne | Explosions complètes à l'envers sans saturation du pool d'effets (512), lueur des feux annulés coupée immédiatement. |
-| Explosions, brûlures & marques au sol | ✅ Fonctionne | Gel/annulation (`fireGuard`), lumière au sol rejouée, suppression des traces de brûlures (registre moteur des brûlures) et marques au sol annulées. |
-| Étincelles et débris d'explosion | ✅ Fonctionne | Passés de la carte graphique au processeur pour être enregistrés. Autres nuages GPU (certaines flammes, pluie) : pas encore. |
-| Réparation des véhicules (carrosserie, pièces, portières, moteur) | 🟡 Partiel | Carrosserie, pare-chocs et débris sans doublons validés ; moteur et essence remis après un gros crash. |
-| Objets déplacés, cassés & tenus en main | ✅ / 🧪 | Panneaux, poteaux, grillages, bancs validés en jeu (`0x50225D0`/`0x167C10`) ; objets tenus en main par les PNJ remis sur le bon os (compilé hors jeu). |
-| Trains à l'envers | 🧪 Codé, non vérifié | Pilotage direct des vitesses sur rail. |
-| Reprise des PNJ et voitures, chargement des véhicules | ✅ Fonctionne | Vraie tâche rendue à chaque PNJ ; chargement rattaché à sa place exacte. |
-| Police (étoiles, tenue, visage, voiture connus, zone) | ✅ Fonctionne | Restaure l'état exact des dossiers de police (y compris « Alerte levée ») + calme 1 s après retour sans étoile. |
-| Caméra, vie & effets d'écran | 🧪 Codé, à vérifier | Retour de la vue en cas de changement de véhicule, vie remise en continu, arrêt des effets d'écran (`ANIMPOSTFX`) annulés. |
-| Vêtements et coiffure du joueur | ✅ Fonctionne | Pièces portées et garde-robe restaurées. |
-| Heure, Criminal Profile & Relationship | 🚧 En test | Annulation des écritures de stats et de `relationship.value`. |
-| Sons du jeu à l'envers (audio rewind) | ✅ / 🚧 | Hook direct du copier-canal PCM du moteur audio (jusqu'à 12 canaux 48 kHz, anneau 16 s) + garde direction invalide. |
-| Effets visuels du rembobinage | 🚧 Prototype Sandevistan | Traînée de copies colorées + fond teinté (`edgerunners`, `rouge`, `rgb`, couleurs perso), modes `basique` ou `aucun` via `Rewind-effet.txt`. Détourage actuel par capsules (halo visible, passage au pixel près prévu). Menu en jeu et effet Tenet à venir. |
-| Stabilité (gardes anti-crash) | 🧪 Codé | Gardes sur les points tissu NaN (`+0x5068E66`), la spatialisation audio (`+0x1B65D`) et le feu sur véhicule (`+0x1FD4CFE`). |
-| Rembobinage après la mort du joueur | ⏸️ Reporté | Exclu volontairement pour l'instant. |
+| `effect` | the effect | `sandevistan`, `basic`, `none` |
+| `style` | the colours | `edgerunners`, `red`, `rgb` (rainbow) |
+| `background_strength` | how strongly the background is tinted | `0` to `100` |
+| `copies` | trailing copies | `0` to `16` |
+| `spacing` | distance between two copies, in metres | e.g. `0.45` |
+| `duration` | seconds before a copy fades | e.g. `1.6` |
+| `background`, `copy_start`, `copy_middle`, `copy_end` | your own colours: background, first, middle and last copy | `RRGGBB` |
 
----
+## Build it yourself
 
-## Architecture du code
-
-```text
-.
-├── README.md                 # Vue d'ensemble du projet
-├── CHANGELOG.md              # Historique complet des versions
-├── CMakeLists.txt            # Configuration de compilation MSVC + tests hors jeu
-├── b.sh                      # Script de build Release + suite de tests CTest
-├── SDK/                      # En-têtes ViceHook, lib et simulateur hors jeu (vhsim)
-├── src/
-│   ├── plugin.cpp            # Boucle principale : enregistrement, rembobinage, relâchement, overlay
-│   ├── timeline.h            # Historique 15 s, interpolation poses/positions, logique de réparation
-│   ├── world.{h,cpp}         # Pools moteur (piétons, véhicules, objets/fragments, brûlures, marques, gardes anti-crash)
-│   ├── poses.{h,cpp}         # Lecture et réinjection des squelettes (os, roues et tissus simulés)
-│   ├── particles.{h,cpp}     # Capture et rejeu inversé des nuages de fumée/feu (CPU)
-│   ├── explosions.{h,cpp}    # Gel, annulation et reprise des explosions actives
-│   ├── audio.{h,cpp}         # Enregistrement et rejeu audio PCM à l'envers
-│   ├── stats.{h,cpp}         # Journalisation et annulation des stats (profil criminel, relation)
-│   ├── tasks.{h,cpp}         # Copie et restitution des tâches IA des PNJ
-│   ├── police.{h,cpp}        # Lecture et restauration des dossiers de recherche police
-│   ├── clothes.{h,cpp}       # Lecture et restauration de la tenue et de la garde-robe
-│   ├── effect.{h,cpp}        # Effet visuel du rembobinage (Sandevistan, shader D3D12, Rewind-effet.txt)
-│   └── *_test.cpp / test.cpp # Tests unitaires hors jeu (8 suites CTest)
-└── lab/
-    └── lab.cpp               # Plugin RewindLab.asi (scènes de test automatisées via RewindLab.txt)
-```
-
----
-
-## Compiler, tester et installer
-
-### Compiler et lancer les tests hors jeu
-Depuis PowerShell ou Git Bash à la racine du dépôt :
+Visual Studio 2022 (MSVC x64) and CMake 3.21 or newer:
 
 ```bash
 cmake -B build -A x64
@@ -91,38 +79,30 @@ cmake --build build --config Release -- -m
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Ou directement sous Git Bash :
+Or `./b.sh` in Git Bash, which does all three. The result is `build/Release/Rewind.asi`. On GitHub, **Actions > Build > Run workflow** builds a zip ready to install.
 
-```bash
-./b.sh
+```text
+licenses/               licence of Kerosene, for the zip
+SDK/                    ViceHook headers, library and offline simulator
+src/plugin.cpp          main loop: record, rewind, let go
+src/timeline.h          the last 15 seconds, and what lies between two moments
+src/world.*             the game's people, vehicles, objects, projectiles and marks
+src/poses.*             skeletons, wheels and cloth
+src/particles.*         smoke and fire
+src/explosions.*        explosions undone or resumed
+src/audio.*             sound backwards
+src/tasks.*             what people were doing
+src/police.*, stats.*, clothes.*   wanted records, statistics, outfit
+src/effect.*            the visual effect
+src/*test.cpp           offline tests
+lab/lab.cpp             RewindLab.asi, scenes for testing in the game (not needed to play)
 ```
 
-### Installer dans le jeu
-Copier `build/Release/Rewind.asi` dans le dossier `mods/` de votre installation ViceHook.
+## Licence and credits
 
-### Régler l'effet visuel (`Rewind-effet.txt`)
-Créé automatiquement à côté de `Rewind.asi` et relu à chaque rembobinage (sans recharger le mod) :
+- Tenet-VI is under the **GNU GPL-3.0** ([LICENSE](./LICENSE)).
+- **ViceHook SDK** (`SDK/`): MIT, © 2026 Ethan Aldrich ([licence](./SDK/LICENSE-vicehook)).
+- **GTA VI NativeDB** (`SDK/inc/natives.h`), from ScriptHook VI: CC BY 4.0 ([licence](./SDK/LICENSE-nativedb)).
+- **Kerosene** (MIT): layout of the police records (`src/police.cpp`, research by Gamen0ut) and how clothes are put on (`src/clothes.cpp`, research by nvianin and arcalone) ([licence](./licenses/Kerosene-MIT.txt)).
 
-```ini
-effet = sandevistan      # sandevistan, basique ou aucun
-style = edgerunners      # edgerunners, rouge ou rgb (arc-en-ciel)
-force_fond = 75          # 0 = decor normal, 100 = une seule couleur
-nombre_copies = 8        # 0 a 16
-ecart = 0.45             # metres entre deux copies
-duree = 1.6              # secondes avant qu'une copie disparaisse
-retard = -0.5            # decalage des couleurs : -4 a 11
-# Couleurs personnalisees (RRVVBB) :
-#fond = 00FF60
-#copie_debut = 2090FF
-#copie_milieu = 20E0E0
-#copie_fin = 40FF80
-```
-
----
-
-## Licence et crédits tiers
-
-- **Tenet-VI** est distribué sous licence **GNU GPL-3.0** (voir [LICENSE](./LICENSE)).
-- **ViceHook SDK** (`SDK/`, [SDK/LICENSE-vicehook](./SDK/LICENSE-vicehook)) — licence **MIT** (Copyright © 2026 Ethan Aldrich).
-- **GTA VI NativeDB** (`SDK/inc/natives.h`, [SDK/LICENSE-nativedb](./SDK/LICENSE-nativedb)) — issu de ScriptHook VI, licence **CC BY 4.0**.
-- **Kerosene** (licence **MIT**) — disposition mémoire des dossiers de police (`src/police.cpp`, recherches de Gamen0ut) et méthode d'équipement des vêtements/garde-robe (`src/clothes.cpp`, recherches de nvianin et arcalone).
+Not affiliated with Rockstar Games or Take-Two Interactive.

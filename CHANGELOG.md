@@ -1,393 +1,630 @@
-# Journal des versions — Rewind (GTA VI)
+**English** | [Français](./CHANGELOG.fr.md)
 
-Ce fichier recense **toutes les versions** du mod, du plus récent en haut au plus ancien en bas. Il est conçu pour durer sur des centaines de versions sans devenir illisible.
+# Changelog — Tenet-VI (GTA VI)
 
-## Conventions de suivi
+This file tracks **every version** of the mod, from newest at the top to oldest at the bottom. It is structured to remain readable across hundreds of releases.
 
-- **Numérotation (`vMAJEURE.MINEURE.CORRECTIF`) :**
-  - `MAJEURE` : jalon complet (ex. `v1.0.0` quand toutes les briques principales sont stables).
-  - `MINEURE` : nouvelle fonctionnalité ou refonte d'un sous-système.
-  - `CORRECTIF` : correction de bug, de crash, réglage fin ou optimisation.
-- **Statuts obligatoires sur chaque version :**
-  - `✅ Testé en jeu` : vérifié dans le vrai jeu (avec observations / mesures).
-  - `🧪 Compilé hors jeu` : compile et passe les tests automatiques, pas encore vérifié en jeu.
-  - `🚧 En cours` : chantier ouvert, pas encore figé.
-- **Rubriques standard** (n'inclure que celles pertinentes) : *Ajouts*, *Corrections*, *Optimisations*, *Problèmes rencontrés & limites connues*, *Vérification / Mesures*.
-- **Archivage longue durée :** lorsqu'une série mineure/majeure dépasse **30 entrées** (ou à chaque changement de version majeure), les anciennes entrées sont déplacées dans `docs/changelog/vX.Y.md` et liées dans la section **Archives** en bas de ce fichier.
+## Conventions
+
+- **Versioning (`vMAJOR.MINOR.PATCH`):**
+  - `MAJOR`: full milestone (e.g. `v1.0.0` once all core subsystems are stable).
+  - `MINOR`: new feature or subsystem overhaul.
+  - `PATCH`: bug fix, crash fix, tuning, or optimization.
+- **Required status on every version:**
+  - `✅ Tested in-game`: verified in the real game (with observations / measurements).
+  - `🧪 Built offline`: compiles and passes automated tests, not yet verified in-game.
+  - `🚧 In progress`: active work, not yet finalized.
+- **Standard sections** (include only those that apply): *Added*, *Fixed*, *Optimizations*, *Known issues & limitations*, *Verification / Measurements*.
+- **Long-term archiving:** when a minor/major series exceeds **30 entries** (or on each major version bump), older entries are moved to `docs/changelog/vX.Y.md` and linked under **Archives** at the bottom of this file.
+
+---
+
+## v0.8.7 — 2026-12-26
+**Status:** ✅ Tested in-game (recreated vehicles, drivers, headlights, vehicle Sandevistan copies, explosions/wheels, and NPC reactions verified in-game; 8/8 offline tests; FPS optimization still open)
+
+### Fixed
+- **Recreated vehicles appearing transparent or grey during rewind:** the game initially displays a fading stand-in and hides the real vehicle (visibility module 30) until the fade completes, which runs very slowly in slow motion. The fade is now completed immediately during a rewind (`onStandInFade`, `0xA9A070`).
+- **Recreated vehicles missing headlights at night** (verified in-game: 29/29 with lights on, 0/19 before): the game finishes initializing a newly spawned vehicle one frame after creation; swapping its parts before that left it permanently without headlights. The mod now waits for lights to be ready (`world::hasLights` wait loop in `world::dress`). Headlight state is also recorded, restored during rewind, and handed back to the game on release.
+- **Recreated vehicles standing still or empty on the road after rewind:**
+  - Replaced GTA V's driving style bitmask (`786603`) with GTA VI's native `TASK_VEHICLE_DRIVE_WANDER` default (`0x104083`), which avoids setting pathfinder node-filter flags that stalled recreated drivers.
+  - Matched `makeDrivers` to `makeCars` (4 fibers each), removed the `kEarly` cutoff that skipped drivers for already-spawned cars, skipped driverless moving cars on release, placed cars spawned late above ground before thawing, and set handbrake off, engine on, seat, and `SET_VEHICLE_FORWARD_SPEED` before starting the drive task.
+- **Delayed car explosions (~15 s after rewinding an explosion/sticky bomb) & missing wheels:**
+  - `STOP_ENTITY_FIRE` was called with `p1 = FALSE` (skipping vehicle fire cleanup `0xf96b70` and `CFire` flag `0x80000`) and only before deferred `SET_VEHICLE_FIXED` committed. It now runs with `(TRUE, TRUE)` on every vehicle repair and again on release alongside petrol-tank/body/engine health checks and local fire clearing.
+  - Projectiles held by a ped are ignored until released from the ped's hand (including close-range sticky bombs that stick to a vehicle on the same frame) and detached cleanly when rewinding before impact or deleting.
+  - Disabled wheel break-off on tracked vehicles (`SET_VEHICLE_WHEELS_CAN_BREAK`) so explosions no longer permanently strip wheels across a rewind.
+- **Pedestrians reacting after rewind:** newcomers spawning during a rewind are blocked from non-temporary events until release and cleared of reaction tasks.
+- **Traffic cars slamming on their brakes or swerving after rewinding a crash/cut-off:** vehicle crash-brake (`0x233`), post-impact stop (`0x23c`), swerve temp-actions, and driving missions live in `CVehicleIntelligence`'s own task trees (`T0` at `+0x78` and `T3` at `+0x90`), separate from the ped's `0x7b` task. Rewind now records and restores each vehicle's `T0` driving mission (`0x12129F0`), clears post-impact `T3` overrides (`0x3797B0`), resets stale brake/handbrake/steer controls (`0x56B8E60`), and restores forward road speed cleanly without duplicating the driver's ped task into script slot 3.
+- **Drivers still in road rage after rewinding the crash that made them angry:** the game keeps a quarrel with the player apart from the ped's tasks, so clearing the tasks alone let a man go on fighting. Rewind now records who was in a quarrel, and on release ends those that had not begun yet. Checked in game: a man fighting the player stops and leaves once his quarrel is ended this way; 14 people angered over 10 rewinds, none still angry 8 s later (their quarrels had already lapsed during those rewinds). Not reproduced: a driver chasing the player after a rewind.
+- **Controller: LB + RB instead of L3 + R3**, which is also the special ability. The two must be pressed together, so changing pages in the weapon wheel does not rewind. The weapon in hand, or empty hands, is what you had before pressing: the game takes the first instant for a tap on LB.
+- **A person hit just after a rewind could be as hard as concrete.** Let go in the middle of someone's fall, the mod plays the rest of it with the body held in place, and a car stopped dead on it. The car now passes, and the body is let go before the car comes back on it.
+- **Sandevistan vehicle copies reduced to wheels only** (seen in-game with a taxi, day and night): a taxi is a civilian sedan with a different body part, which the game refuses to render on a civilian-spawned car. The mod now keeps the original body (first part in the list) and swaps all remaining parts. This defect had existed since v0.7.8. The same function (`world::dress`) is used for recreated traffic vehicles.
+- Four vehicles recreated at a time instead of two. Removed `showWhole`, per-frame player-bone debug polling (`poses::watch`), and temporary diagnostic instrumentation from v0.8.4 through v0.8.6.
+
+### Added
+- **Bilingual repository & configuration:** English default documentation (`README.md`, `CHANGELOG.md`) with French translations (`README.fr.md`, `CHANGELOG.fr.md`); `Rewind-effet.txt` now accepts both English and French keys/values and resets to defaults when deleted.
+
+### Optimizations
+- **FPS during rewind** (🧪 single A/B test: ~29 ms/frame vs. 33 ms before, worst frame 30 ms vs. 38 ms): vehicles and pedestrians updated every 2nd frame beyond 80 m and every 3rd frame beyond 130 m; stationary pedestrians updated every 8th frame; everything is restored accurately on release. Night drive: ~30 ms/frame driving, 30–41 ms during rewind.
+- **Hitch when starting a rewind:** damage for every vehicle was read twice in the same frame. Now read once, and for distant entities (> 80 m) seen within the last second, only position, orientation, and death state are read.
+
+### Verification / Measurements
+- Highway, full 15 s rewind: 100/100 recreated vehicles, then 15/15; fully opaque and painted in in-game captures.
+- Explosion near pedestrians undone: 0/39 react 2 s later.
+- Rewind start: 117 ms before, 8–42 ms after at the same spot; 46 ms in a car.
+
+### Known issues & limitations
+- Every native resolves entities behind a counter shared across all game threads (`0x4372D0`): 1 µs normally, or 6 µs in a heavy frame. Holding the native lock does not change this (tested and removed).
+- During rewind, a single frame can still take up to 43 ms of mod CPU time.
+- 1 to 4 recreated vehicles lost per rewind.
+
+---
+
+## v0.8.6 — 2026-12-26
+**Status:** 🚧 In progress (8/8 tests, diagnostics still active, not yet verified in-game)
+
+### Fixed
+- **"Semi-transparent" vehicles:** v0.8.5 captures showed an opaque vehicle (alpha 255) with missing paint, flat grey even on the windows—its textures arrived too late. Queued vehicles are now staged beneath the player (40 m underground) instead of far away, and their high-detail model is requested 4 s before they appear (`REQUEST_VEHICLE_HIGH_DETAIL_MODEL`, `SET_FORCE_HD_VEHICLE`).
+- Removed `showWhole` (v0.8.4) as it had no effect.
+
+---
+
+## v0.8.5 — 2026-12-26
+**Status:** 🚧 In progress (8/8 tests, diagnostic build, not yet verified in-game)
+
+### Fixed
+- **Empty road after a long rewind:** vehicles passed by the rewind are no longer deleted unless another vehicle is waiting for their slot, and stay owned by the mod up to 700 m. Vehicles spawned later more than 200 m away from the player are also kept.
+
+### Known issues & limitations
+- v0.8.4 did not fix the semi-transparency (observed in-game). The `+0x90` fade advances per frame rather than with the game clock, so it was not the root cause. Temporary diagnostics (screenshots and vehicle state dump via `fadePictures`) added to isolate the cause, to be removed afterward.
+
+---
+
+## v0.8.4 — 2026-12-26
+**Status:** 🧪 Built offline (8/8 tests), not yet verified in-game
+
+### Fixed
+- **Semi-transparent vehicles near the end of a long rewind:** the game fades in newly created vehicles on its own clock, which runs 10× slower during rewind. Vehicles recreated shortly before coming into view were still mid-fade and turned solid on release (observed in-game in v0.8.3). `world::showWhole` forces them fully visible immediately, matching the game's own path.
+- Undone explosions are suppressed for 0.4 s after release rather than just once.
+
+### Verification / Measurements
+- v0.8.3 in-game: 149/180 vehicles recreated, 61/61 still present 2 s later, 273 intruders removed, 758/1850 handles used.
+- Ped panicking after an undone explosion (observed once in-game, v0.8.2 or earlier): cause unproven. The log now lists peds reacting 2 s after release despite having been calm (`2 s after, ped`).
+
+---
+
+## v0.8.3 — 2026-12-26
+**Status:** 🧪 Built offline (8/8 tests), not yet verified in-game
+
+### Fixed
+- **Vehicles driven through or half-transparent near the end of a long rewind (likely cause):** the game kept spawning cars during rewind (292 measured), the mod hid them while holding a handle for each, and eventually ran out of handles and stopped seeing subsequent vehicles. They are now deleted, and the game is asked not to spawn new traffic during rewind.
+- Vehicles spawned after the player had passed are also deleted.
+- **Vehicles launching into the air (likely cause):** two cars overlapping on release. Recreated vehicles no longer appear ahead of their timestamp, and yield their spot if another vehicle is already within 2 m.
+
+### Verification / Measurements
+- v0.8.2 in-game: 143/143 vehicles recreated, 14/14 drivers, and 79/79 still present 2 s later.
+- The log now reports removed vehicle count and used handles (`handles`).
+
+---
+
+## v0.8.2 — 2026-12-26
+**Status:** 🧪 Built offline (8/8 tests), not yet verified in-game
+
+### Fixed
+- **NPCs reacting to events that never happened** (swerving, dodging):
+  - when the stored behavior limit was reached (395–400 out of 400 in the city), reactions were not cleared at all. They are now cleared, and the limit is raised to 600;
+  - NPCs ignore world events during rewind and for 0.4 s afterward;
+  - drivers within 80 m restart their driving task fresh, since swerve maneuvers are embedded in the active task.
+- **Recreated vehicles vanishing on release:** they stay owned by the mod while within 180 m so the game cannot despawn them.
+
+### Known issues & limitations
+- v0.8.1 did not fix half-transparent vehicles near the end of a long rewind (observed in-game). Cause unproven. Added log lines (`2 s after, of the cars close by` and `lost in the rewind`) to track it down.
+
+---
+
+## v0.8.1 — 2026-12-26
+**Status:** 🧪 Built offline (8/8 tests), not yet verified in-game
+
+### Fixed
+- **Transparent vehicles and floating drivers:** hiding a vehicle made it fade out, 10× too slowly during rewind. It is now moved underground immediately along with its occupants, and moved back into place if it should remain.
+- Recreated vehicles are forced opaque immediately on creation (effect to be confirmed in-game).
+
+### Optimizations
+- Recreate two vehicles at a time instead of one. Measured with v0.8.0: 45/83 in 11 s, and 3 drivers.
+
+---
+
+## v0.8.0 — 2026-12-26
+**Status:** 🧪 Built offline (8/8 tests), not yet verified in-game
+
+### Added
+- **Vehicles despawned by the game come back**, on top of standard rewind: vehicles that passed within 120 m of the player are recreated during rewind with the same model and parts (paint, wheels, etc.) and follow their recorded path with a driver.
+- Up to 70 at a time (the game allows a script 98): vehicles passed by the rewind free their slot for the next ones.
+- On release, they are handed back to the game at their recorded speed; their recorded history is kept for the next rewind.
+
+### Known issues & limitations
+- Drivers use the right model, though not necessarily the same clothes. They pick turns randomly at intersections rather than their exact original destination. No passengers.
+- Damage on a despawned vehicle is not restored.
+- Near the game's vehicle cap, vehicles spawned during rewind are removed instead of hidden.
+- Log: `Rewind: cars made again: X of Y`.
+
+---
+
+## v0.7.11 — 2026-12-26
+**Status:** 🧪 Built offline (8/8 tests), not yet verified in-game
+
+### Fixed
+- **Player's car clipping through stationary traffic:** vehicles the game placed on the road after the player passed are now hidden as soon as the rewind moves past their spawn time (previously only within 6 m).
+- Vehicles never recorded (spawned during rewind or arriving from > 200 m) are hidden too (`hideStrangers`).
+- On release, those within 100 m of the player are removed and the rest become visible again.
+
+### Known issues & limitations
+- Measured with v0.7.10 during 15 s of high-speed driving: 349 of 689 recorded vehicles had been despawned by the game. Since they do not come back here, the road ends up emptier.
+- Pedestrians spawned afterward are not hidden.
+
+---
+
+## v0.7.10 — 2026-12-26
+**Status:** 🧪 Built offline (8/8 tests), not yet verified in-game
+
+### Fixed
+- **Distant cars while driving fast:** a car that left the 200 m recording radius now rewinds smoothly from its current location instead of driving freely and snapping to its last known position.
+- Movement over 30 m between two samples is no longer mistaken for a teleport if a vehicle could plausibly cover it (up to 90 m/s).
+
+### Known issues & limitations
+- Outside recording range, the return path is a straight line, so a distant car can cut across corners.
+- Cars despawned by the game in the meantime do not come back. Their count is logged in `Rewind: start took`.
+
+---
+
+## v0.7.9 — 2026-12-26
+**Status:** ✅ Tested in-game (Ocean Beach, crowds and grenades, 4 rewinds without issues), 8/8 tests
+
+### Optimizations
+- **Instant rewind start:** exploded projectiles (up to 8) are recreated during rewind by a separate script (`makeGhosts`). Previously, rewind waited several frames per object while the world kept moving, then snapped backward.
+
+### Fixed
+- In crowds, distant pedestrians and vehicles no longer snap to their last recorded position: they are sampled once right at rewind start (`lookOnceMore`).
+- Crowds: time budget for distant entities raised from 0.3 to 1 ms per frame. Measured on Dec 26 with the previous version: 342–448 out of ~900 pedestrians and vehicles had gone unread for over 1 s (`missed` in the log), guaranteeing visible snaps.
+- Time spent preparing the rewind is no longer subtracted from the recording.
+
+### Verification / Measurements
+- New log line: `Rewind: start took ... ms`, breaking down the duration of each step.
+- Dec 26 test: start in 46–88 ms (final sample 20–42 ms, list build 25–40 ms), 17/17 projectiles recreated, 106–229 entities unread for 1 s (down from 227–448 in another location). Further optimization of both steps remains possible.
+
+---
+
+## v0.7.8 — 2026-12-25
+**Status:** 🚧 In progress (vehicle copies and colors confirmed in-game; free camera built offline, 8/8 tests)
+
+### Added
+- **Sandevistan in vehicles:** up to 6 holographic copies of the driven vehicle (same model, parts, wheels, and doors as at that instant) with the driver inside. The real vehicle and its passengers keep their natural colors.
+- Spacing between copies scales with vehicle length and speed; copies last 1.5× `duree`.
+
+### Fixed
+- Uncolored vehicle copies when rewind puts the player back inside a car (jumping out while moving): the rewind camera did not share the game camera's near plane (fix confirmed in-game), skewing all depth calculations. It is now synced and read every frame. The effect also tracks this camera without lag (up to 1.84 m drift measured previously), and copies start at the same time as the color wave. Logged as `Rewind: effect, ...`.
+- **Free camera all the way through:** when rewind transitions the player into or out of a vehicle, the camera is no longer played back; it keeps the player's viewing angle and orbits with the right stick without clipping into walls or the ground. On keyboard and mouse, the angle stays locked from that point on.
+
+### Known issues & limitations
+- Copies are staged one by one after 2 s in the vehicle, so rewinding right after getting in shows fewer copies.
+- No copies for trains. Copies do not reflect vehicle damage.
+- Still to verify in-game: windows, copy fade, FPS cost, hitches while staging copies, motorcycles.
+
+---
+
+## v0.7.7 — 2026-12-25
+**Status:** ✅ Tested in-game (Lucia on foot, at night, `edgerunners`, `rouge`, and `rgb` styles; 8/8 offline tests)
+
+### Added
+- **Entry and exit color wave:** the tint expands outward from the player across the ground, walls, and sky, then contracts back on release (~0.7 s).
+- **Holographic copies:** translucent body with glowing rim and soft halo instead of flat opaque fills.
+
+### Fixed
+- Readable environment: color grading preserves brightness and part of the real colors instead of near-black green.
+- Copies fade smoothly in and out (the fade-in partially hides hair and clothing settling into place).
+- Held weapons keep their natural colors.
+
+### Optimizations
+- Shaders are compiled at mod load instead of on the first rewind.
+
+### Known issues & limitations
+- Nearly faded copies briefly show a fine dot dithering pattern.
+- Cost: ~46–50 FPS during rewind with the effect enabled vs. 50–51 FPS without.
+- Not tested in this version: daylight, inside vehicles, Jason, dense crowds right next to the player (a pedestrian pressed against the player can keep their natural colors).
+
+---
+
+## v0.7.6 — 2026-12-25
+**Status:** ✅ Tested in-game (Lucia on foot and seated in a car, DLSS Frame Generation off and 4×; 8/8 offline tests)
+
+### Fixed
+- **Sandevistan — pixel-accurate masking (`effect.cpp`):** the halo around the player is gone.
+  - Silhouettes come from the game's stencil buffer (`0x41` body/clothing, `0x45` hair); depth and bones are only used to identify who owns each pixel (player, copy, or bystander).
+  - Copies are properly occluded by foreground geometry.
+  - The effect renders onto the finished game image before frame generation and before the HUD: no more offset at 4× Frame Generation, and the minimap keeps its true colors.
+  - Inside a vehicle, the player seen through the windows keeps their natural colors.
+
+### Optimizations
+- Ownership lookup runs at the game's internal resolution (1280×720 in testing) and only on character pixels. Depth is read in place without copying.
+- Removed the `retard` setting (no longer needed; ignored if still present in the config file).
+
+### Known issues & limitations
+- Newly spawned copies can briefly show stretched pants/hair or simplified hair.
+- Weapons or items held in hand are tinted like the background.
+- If VODKA's color filter or denoiser is enabled, the effect might not display (untested).
+- Untested: Jason, output display scaled differently from the window, other GPUs. Standalone shader cost not yet measured.
 
 ---
 
 ## v0.7.5 — 2026-12-25
-**Statut :** 🚧 En cours (tissu/jean, brûlures molotov et prototype Sandevistan vérifiés en jeu ; autres points compilés hors jeu ; 8/8 tests hors jeu)
+**Status:** 🚧 In progress (cloth/jeans, Molotov burns, and Sandevistan prototype verified in-game; remaining items built offline; 8/8 offline tests)
 
-### Ajouts
-- **Effet visuel Sandevistan — prototype (`effect.h`, `effect.cpp`, `effect_test.cpp`, `plugin.cpp`) — ✅ vu en jeu :**
-  - Pendant le rembobinage à pied, des copies du joueur (même modèle et tenue) restent figées dans ses poses précédentes et s'effacent progressivement, colorées par un shader D3D12 (`presentRegister`) avec dégradé personnalisable (bleu → cyan → vert par défaut) et teinte du décor.
-  - Fichier de réglages `Rewind-effet.txt` relu à chaque retour (sans recharger le mod) : `effet` (`sandevistan`, `basique`, `aucun`), `style` (`edgerunners`, `rouge`, `rgb`), couleurs hexadécimales libres (`fond`, `copie_debut`, `copie_milieu`, `copie_fin`), `force_fond`, `nombre_copies` (0 à 16), `ecart`, `duree`, `retard` (`-4` à `11`).
-  - Isolé dans `src/effect.*` sans modifier la logique du rembobinage. Le masque du joueur est ignoré en véhicule (seul le fond reste teinté).
-- **Caméra, vie et effets d'écran (`plugin.cpp`, `world.cpp`, `timeline.h`, tests ajoutés) — 🧪 compilé hors jeu :**
-  - La vue est notée à chaque image : si le rembobinage fait monter ou descendre le joueur d'un véhicule, l'écran reprend la vue de ce moment-là (avant cela, la caméra reste libre).
-  - Vie du joueur restaurée en continu pendant tout le rembobinage ; effets d'écran (`ANIMPOSTFX`) lancés après le moment affiché arrêtés au vol.
+### Added
+- **Sandevistan visual effect — prototype (`effect.h`, `effect.cpp`, `effect_test.cpp`, `plugin.cpp`) — ✅ verified in-game:**
+  - While rewinding on foot, copies of the player (same model and outfit) stay frozen in previous poses and fade out over time, colored by a D3D12 shader (`presentRegister`) with a customizable gradient (blue → cyan → green by default) and background tint.
+  - `Rewind-effet.txt` config file reloaded on every rewind (no mod reload needed): `effet` (`sandevistan`, `basique`, `aucun`), `style` (`edgerunners`, `rouge`, `rgb`), custom hex colors (`fond`, `copie_debut`, `copie_milieu`, `copie_fin`), `force_fond`, `nombre_copies` (0–16), `ecart`, `duree`, `retard` (`-4` to `11`).
+  - Isolated in `src/effect.*` without changing rewind logic. Player mask is skipped in vehicles (background tint only).
+- **Camera, health, and screen effects (`plugin.cpp`, `world.cpp`, `timeline.h`, tests added) — 🧪 built offline:**
+  - View is recorded every frame: if rewind puts the player into or out of a vehicle, the camera switches to the view from that moment (until then, the camera stays free).
+  - Player health is restored continuously during rewind; screen post-effects (`ANIMPOSTFX`) triggered after the current timestamp are stopped on the fly.
 
-### Corrections
-- **Pantalon / tissu simulé qui se déforme (`poses.cpp`, `poses.h`, `poses_test.cpp`) — ✅ vu en jeu (joueur, course et saut) :**
-  - Pendant le rembobinage, le tissu simulé lisait la pose locale que le jeu venait de réécrire (joueur debout immobile) et tournait avec le temps ralenti (`0.1×`). Le mod prépare maintenant sa propre copie du squelette rembobiné (`posed()`) et fournit le temps réel au solveur tissu (`clothTime`).
-  - Remappage os par os quand une ligne manque au lieu de laisser tout un morceau sur l'animation en direct.
-- **Trace sombre et lueur du molotov (`world.cpp`, `particles.cpp`, `plugin.cpp`, `timeline.h`, tests ajoutés) — ✅ vu en jeu :**
-  - Les brûlures au sol d'un molotov ou d'une explosion vivent dans un registre moteur dédié (`0xAB4E8A0`) que `REMOVE_DECALS_IN_RANGE` ne vide pas : `watchBurns`/`undoBurns` effacent celles créées après le moment montré en préservant les plus anciennes.
-  - Les marques au sol classiques (sang, impacts) nées après le moment montré sont retirées par âge (`undoMarks`).
-  - Suppression immédiate des effets de feu annulés (`Effect::undone`) pour éviter une lueur orange persistante 15 s après le retour.
-- **Stabilité : deux gardes anti-crash (`world.cpp`, `timeline.h`, tests ajoutés) — 🧪 compilé hors jeu :**
-  - Garde sur le calcul tissu (`+0x5068E66`) lorsqu'un point contient un NaN (`bad cloth points`).
-  - Garde sur la spatialisation audio (`+0x1B65D`) lorsqu'un son a une direction nulle/invalide (`sounds from nowhere`).
-- **Objets tenus en main & police (`world.cpp`, `plugin.cpp`, `timeline.h`, test ajouté) — 🧪 compilé hors jeu :**
-  - Les objets lâchés par un passant reviennent sur le bon os de main et les réactions secondaires sont nettoyées.
-  - Plafond police à 0 pendant 1 s après un retour à un instant sans étoile pour éviter les signalements tardifs.
+### Fixed
+- **Deforming pants / simulated cloth (`poses.cpp`, `poses.h`, `poses_test.cpp`) — ✅ verified in-game (player running and jumping):**
+  - During rewind, simulated cloth read the local pose the game had just overwritten (standing idle) and stepped at slow-motion time (`0.1×`). The mod now builds its own rewound skeleton copy (`posed()`) and feeds real time to the cloth solver (`clothTime`).
+  - Bone-by-bone remapping when a row is missing instead of leaving an entire part on live animation.
+- **Lingering Molotov scorch mark and glow (`world.cpp`, `particles.cpp`, `plugin.cpp`, `timeline.h`, tests added) — ✅ verified in-game:**
+  - Ground burn marks from Molotovs or explosions live in a dedicated engine registry (`0xAB4E8A0`) that `REMOVE_DECALS_IN_RANGE` does not clear: `watchBurns`/`undoBurns` remove marks created after the shown timestamp while preserving older ones.
+  - Standard ground decals (blood, bullet impacts) created after the shown timestamp are removed by age (`undoMarks`).
+  - Immediate removal of undone fire effects (`Effect::undone`) so an orange glow no longer lingers 15 s after rewind.
+- **Stability: two crash guards (`world.cpp`, `timeline.h`, tests added) — 🧪 built offline:**
+  - Guard in cloth simulation (`+0x5068E66`) when a vertex contains NaN (`bad cloth points`).
+  - Guard in audio spatialization (`+0x1B65D`) when a sound has a zero/invalid direction (`sounds from nowhere`).
+- **Held items & police (`world.cpp`, `plugin.cpp`, `timeline.h`, test added) — 🧪 built offline:**
+  - Items dropped by pedestrians return to the right hand bone and secondary reactions are cleared.
+  - Wanted level capped at 0 for 1 s after rewinding to a clean timestamp to suppress late crime reports.
 
-### Problèmes rencontrés & limites connues
-- **Sandevistan — détourage approximatif :** le découpage actuel repose sur 15 capsules autour des os (`kLimbs`), ce qui laisse encore un halo de décor non teinté autour du joueur (et fait passer la couleur des copies devant les murs/obstacles). Passage prévu vers un détourage au pixel près côté rendu D3D12.
-- **Sandevistan en voiture / Jason :** pas de copies pour les véhicules ; non encore testé avec Jason.
-- **Tissus :** vérifié sur Lucia en course et saut ; pas encore vérifié sur les passants ni en éjection de véhicule.
+### Known issues & limitations
+- **Sandevistan — coarse masking:** current cutout relies on 15 bone capsules (`kLimbs`), leaving an untinted background halo around the player and drawing copy colors in front of walls/obstacles. Planned upgrade to pixel-accurate masking in the D3D12 pass.
+- **Sandevistan in vehicles / Jason:** no vehicle copies yet; untested with Jason.
+- **Cloth:** verified on Lucia running and jumping; not yet tested on NPCs or vehicle ejections.
 
-### Vérification / Mesures
-- `8/8` tests hors jeu (`b.sh`, dont `effect_test`, `poses_test`, `particles_test`).
-- Vérifié en jeu : course + saut en jean (`re/avant-apres-jean.png`), molotov + retour, Sandevistan styles `edgerunners`, `rouge`, `rgb`, `basique` et `aucun` (`re/s14.png`, `re/s12.png`) ; temps d'application `2,8–5,7 ms`, `0` écart squelette joueur.
+### Verification / Measurements
+- `8/8` offline tests (`b.sh`, including `effect_test`, `poses_test`, `particles_test`).
+- Verified in-game: running + jumping in jeans, Molotov + rewind, Sandevistan styles `edgerunners`, `rouge`, `rgb`, `basique`, and `aucun`; apply time `2.8–5.7 ms`, `0` player skeleton drift.
 
 ---
 
 ## v0.7.4 — 2026-12-24
-**Statut :** ✅ Testé en jeu (panneaux routiers cassés et circulation vérifiés en jeu ; 7/7 tests hors jeu)
+**Status:** ✅ Tested in-game (broken road signs and traffic verified in-game; 7/7 offline tests)
 
-### Corrections
-- **Panneau routier qui se téléporte (`world.cpp`, `plugin.cpp`, `timeline.h`, test ajouté) :**
-  - Quand un panneau se casse, le jeu laisse le morceau tombé en « physique seulement » pendant 3 secondes (ou jusqu'à ce qu'il s'éloigne) avant de l'inscrire dans sa file de création d'objets. Le mod se branche désormais sur la mise à jour des fragments (`0x50225D0`), marque immédiatement les morceaux détachés sans objet/ticket/refus et inscrit leur racine dans la file normale du jeu (`0x167C10`) pour qu'ils deviennent de vrais objets dès le choc, sans doublon.
-  - Un objet n'est remis entier que lorsque sa première casse est annulée et que tous ses morceaux sont revenus. Vérifié en jeu : les panneaux routiers percutés reculent désormais fluidement dans l'air au lieu de se téléporter.
-- **Voiture réparée trop tôt (`plugin.cpp`, `timeline.h`, test ajouté) :** une pièce qui se détache après le choc déclenchait la réparation complète. Les bosses partent maintenant au moment du choc qui les a faites.
-- **Voitures et passants qui ne reculaient plus (`plugin.cpp`, `timeline.h`, test ajouté) :** les objets prenaient tout le temps d'enregistrement. Voitures et passants ont maintenant le leur, un objet immobile est regardé moins souvent, et le journal compte ceux qui ont été manqués.
-- **Habits qui bavent (`poses.cpp`, test ajouté) :** le jeu calcule les vêtements à partir de l'image d'animation, pas du squelette affiché. La pose rembobinée y est maintenant écrite aussi, et dans les copies que le jeu en fait. L'emplacement de cette copie a été trouvé grâce aux notes de Kerosene.
+### Fixed
+- **Teleporting road signs (`world.cpp`, `plugin.cpp`, `timeline.h`, test added):**
+  - When a sign breaks, the game leaves the detached piece in "physics-only" mode for 3 seconds (or until it moves away) before queuing it for object promotion. The mod now hooks fragment updates (`0x50225D0`), immediately flags detached pieces without an object/ticket/rejection, and enqueues their root into the game's normal queue (`0x167C10`) so they become real objects on impact with no duplicates.
+  - An object is only restored intact once its first break is undone and all pieces have returned. Verified in-game: struck road signs now fly smoothly backward through the air instead of teleporting.
+- **Vehicles repaired too early (`plugin.cpp`, `timeline.h`, test added):** a part detaching after impact triggered a full repair. Dents now vanish at the actual impact timestamp.
+- **Vehicles and pedestrians stopping rewinding (`plugin.cpp`, `timeline.h`, test added):** objects consumed the entire recording budget. Vehicles and peds now get dedicated budget, stationary objects are polled less often, and missed entities are counted in the log.
+- **Smearing clothes (`poses.cpp`, test added):** the game drives clothing from the animation frame rather than the rendered skeleton. The rewound pose is now written there as well, and into the copies the game makes. Copy layout found via Kerosene's notes.
 
 ---
 
 ## v0.7.3 — 2026-12-24
-**Statut :** 🧪 Compilé hors jeu (7/7 tests hors jeu ; rien de cette version n'a encore été vu en jeu)
+**Status:** 🧪 Built offline (7/7 offline tests; nothing from this version tested in-game yet)
 
-### Corrections
-- **Voiture réparée qui ne redémarre pas (`world.cpp`, `plugin.cpp`) :** le jeu tient aussi une liste de raisons de ne pas rouler (moteur mort, plus d'essence…), et refuse de démarrer tant qu'il en reste une. Elles sont levées avant chaque essai, et le journal dit lesquelles.
-- **Conducteur qui continue de se faire sortir tout seul (`plugin.cpp`, `timeline.h`) :** au relâchement, sa moitié de l'animation est arrêtée ; il est remis au volant s'il y était à ce moment-là.
-- **Panneau tordu qui se redresse d'un coup (`plugin.cpp`, `timeline.h`) :** la forme enregistrée d'un objet figé est maintenant écrite directement, comme pour les voitures. Un objet qui tourne très vite passe aussi par les positions intermédiaires au lieu de sauter.
-- **Habits qui s'étirent (`poses.cpp`, test ajouté) :** un morceau qui n'a pas d'équivalent dans l'enregistrement suit l'os le plus proche du corps au lieu de rester en arrière.
+### Fixed
+- **Repaired cars refusing to restart (`world.cpp`, `plugin.cpp`):** the game maintains a separate list of undriveable reasons (dead engine, out of fuel, etc.) and refuses to start while any remains set. All flags are cleared before restarting, and active reasons are logged.
+- **Drivers continuing to get pulled out on their own (`plugin.cpp`, `timeline.h`):** on release, their half of the animation is stopped and they are placed back behind the wheel if they were driving at that timestamp.
+- **Bent signs snapping straight (`plugin.cpp`, `timeline.h`):** the recorded pose of a static object is now written directly, just like vehicles. Fast-spinning objects also interpolate through intermediate poses instead of jumping.
+- **Stretching clothes (`poses.cpp`, test added):** any piece missing from the recording now follows the nearest body bone instead of lagging behind.
 
 ---
 
 ## v0.7.2 — 2026-12-24
-**Statut :** ✅ Testé en jeu (grenade et explosions de types 2 et 3, huit explosions à la fois ; 7/7 tests hors jeu)
+**Status:** ✅ Tested in-game (grenades and type 2 & 3 explosions, eight simultaneous explosions; 7/7 offline tests)
 
-### Ajouts
-- **Étincelles et débris d'explosion à l'envers (`particles.cpp`, test ajouté) :** la carte graphique les calculait seule, sans retour possible. Un octet de leur règle choisit entre carte graphique et processeur : ceux des explosions, les étincelles et les braises passent sur le processeur, où ils sont enregistrés comme la fumée. Aspect comparé en photo : identique.
-- **Lumière et brouillard éclairé des explosions à l'envers (`particles.cpp`) :** ce sont des briques des particules, sautées pendant le rembobinage. Le mod les relance avec un temps de 0, comme le jeu le fait en pause.
+### Added
+- **Reversed explosion sparks and debris (`particles.cpp`, test added):** the GPU simulated these independently with no way to rewind them. A single byte in their rule selects GPU vs. CPU simulation: explosion debris, sparks, and embers are switched to the CPU path, where they are recorded like smoke. Visual comparison via screenshots: identical.
+- **Reversed explosion lighting and illuminated fog (`particles.cpp`):** these are particle sub-behaviors skipped during rewind. The mod now runs them with `dt = 0`, matching the game's pause behavior.
 
-### Problèmes rencontrés & limites connues
-- Les autres nuages de la carte graphique (certaines flammes, pluie, insectes, éclats de choc) continuent d'avancer.
-- Une grenade utilise environ 1 200 des 5 952 particules du processeur (contre 200). Huit explosions à la fois remplissent la réserve, mais c'était déjà le cas avant : 5 888 contre 5 863.
+### Known issues & limitations
+- Other GPU particle clouds (some flames, rain, insects, impact chips) still run forward.
+- One grenade uses ~1,200 of the 5,952 CPU particles (up from 200). Eight simultaneous explosions fill the pool, though that was already true before (5,888 vs. 5,863).
 
 ---
 
 ## v0.7.1 — 2026-12-24
-**Statut :** 🧪 Publié (moteur et objets cassés testés en jeu ; 7/7 tests hors jeu)
+**Status:** 🧪 Released (stalled engines and broken objects verified in-game; 7/7 offline tests)
 
-### Corrections
-- **✅ Testé en jeu — moteur calé après un gros choc annulé (`world.cpp`, `plugin.cpp`, `timeline.h`) :**
-  - Cause : un réservoir percé se vide, et la réparation du jeu ne remet pas l'essence ; un moteur trop abîmé est aussi marqué « hors service ». Dans les deux cas, le jeu refuse de démarrer sans rien dire.
-  - La marque est enlevée et l'essence d'avant remise juste avant de démarrer. Pendant 1,5 s après le relâchement, un moteur qui cale est relancé.
-  - Vérifié : réservoir détruit (l'ancienne version laissait la voiture en panne), puis plusieurs vrais accidents, voiture retournée comprise : moteur allumé, santé 1.00, aucun moteur encore calé.
-- **✅ Testé en jeu — plantage du mod au relâchement (`explosions.cpp`, test ajouté) :** une explosion déjà libérée par le jeu pendant le rembobinage était encore modifiée. Le test échoue sur l'ancien code et passe sur le nouveau ; plus aucune faute sur les rembobinages suivants.
-- **✅ Testé en jeu — objets cassés ou pliés qui ne revenaient pas (`world.cpp`, `plugin.cpp`, `timeline.h`) :**
-  - Objet remplacé par ses morceaux (banc) : le jeu le cache pour une raison que `SET_ENTITY_VISIBLE` n'enlève pas. Toutes les raisons présentes sont levées.
-  - Panneau ou grillage : à la casse, la liste des morceaux raccourcit sans que rien ne soit marqué cassé. Une liste plus courte compte maintenant comme une casse.
-  - Objet plié (armoire électrique, petits poteaux) : rien ne manque, seuls les os ont tourné. Ils sont comparés à leur pose d'origine.
-  - Objet apparu dans la mémoire du mod juste avant le choc : il est considéré comme déjà là avant, sinon il n'était pas réparé.
-  - Vérifié sur photos avant / choc / après : banc, panneau STOP, deux pans de grillage, armoire et poteaux. Pas de preuve nette pour la cabine téléphonique.
-- **🧪 Compilé hors jeu (7/7 tests), PAS encore essayé en jeu — objets, fragments et panneaux qui ne revenaient pas / s'enfonçaient dans le sol (`world.h`, `world.cpp`, `timeline.h`, `plugin.cpp`, `test.cpp`) :**
-  - **Rotation d'avant choc enregistrée (`world::movedObjects`, `eulerFromMatrix`) :** avant, seule la position d'avant choc était sauvegardée et la rotation était copiée *après* le choc, ce qui replaçait poteaux, panneaux et poubelles penchés ou couchés dans le sol. La détection se déclenche désormais aussi sur une simple inclinaison (`>= ~1,1°`) même si le pied de l'objet n'a pas bougé de 2 cm.
-  - **Sondage des objets à chaque image (au lieu de 10 Hz) + passe dédiée avant les PNJ/véhicules + rayon 80 m :** les objets du décor convertis au choc ou cassés sur la première image ne sont plus manqués entre deux sondages ni privés d'échantillons par la limite de 1 ms quand il y a du monde.
-  - **Fragments cassés reliés directement au parent par le moteur (`CObject+0x101 & 0x40`, `CObjectECS_C0A+0x27C`, `0x4DE7C70`) :** plus besoin de deviner les débris au hasard ; chaque morceau arraché (panneau, clôture, pare-chocs, roue…) connaît son parent exact. Même si la base d'un panneau ne bouge pas, elle est immédiatement suivie comme intacte avant la casse, et même une entité statique (`CBuilding`) cassée est réparée via `0x2BF83F0`.
-  - **Comptage réel des morceaux cassés (`fragCacheEntry+0x180`) + remise à zéro du squelette (`0x51E6CF0` -> `0x12F6B30`) + poses des objets fragmentés :** une casse partielle (« un bout de panneau ») est détectée dès le premier groupe manquant, la réparation remet les morceaux et les os au repos, et les panneaux/barrières pliés se redressent à l'envers.
-- **🧪 Compilé hors jeu, PAS encore essayé en jeu — tout ce qui a changé est noté, et remis (`plugin.cpp`, `world.cpp`, `timeline.h`) :**
-  - Objets : un objet qui était immobile au moment où l'on revient reste endormi au relâchement (avant, le mod le réveillait et il tombait). Un objet cassé est réparé (`FIX_OBJECT_FRAGMENT`) et ses morceaux disparaissent, comme pour les voitures.
-  - Objets, 2e rembobinage de suite : la position d'avant le premier rembobinage servait de point de départ ; elle est oubliée.
-  - Portières : remises à chaque image pendant le rembobinage, plus seulement à la fin, et déverrouillées d'abord.
-  - Moteur, sirène, alarme, verrouillage : une seule table (`kSwitch`), une ligne par interrupteur.
-  - Vitesse de rotation rendue aux voitures et aux objets relâchés en plein mouvement.
-  - `SET_VEHICLE_UNDRIVEABLE` plantait sur les véhicules sans ce composant (3 fois le 24/12, puis désactivé par ViceHook) : vérifié avant l'appel.
-  - Banc d'essai : `mark` / `compare` comparent aussi tous les objets, moteurs, portières, verrous et sirènes.
-- **PNJ et voitures qui reprennent leur action (`tasks.cpp`, `plugin.cpp`) :** le mod garde une copie de la vraie tâche de chaque PNJ (conduire, poursuivre, marcher…) et la lui rend au relâchement s'il en a changé. Un passager déjà en train de descendre d'une voiture qui roule reprend aussi son action d'avant.
-- **Étoiles (`plugin.cpp`) :** le niveau de recherche recule pendant le rembobinage et il est maintenu 1,5 s après le relâchement.
-- **La police revient à ce qu'elle savait (`police.cpp`) :** ses dossiers (tenue, visage, voiture, zone, niveau des étoiles rouges, temps restant) sont notés 4 fois par seconde et remis au rembobinage. Une alerte levée entre-temps est recréée. Disposition des dossiers reprise de Kerosene (MIT).
-- **Les vêtements reviennent (`clothes.cpp`) :** les pièces portées (coiffure et sac compris) et la garde-robe sont notées à chaque changement et remises. Méthode reprise de Kerosene (MIT).
-- **Mode concentration (`plugin.cpp`) :** en voiture, L3 + R3 pressés pile ensemble l'allumaient parfois ; il est coupé aussitôt.
-- **Voitures l'une sur l'autre (`plugin.cpp`) :** une voiture arrivée plus tard que le moment où l'on revient est effacée, avec ses occupants et son chargement, si une autre occupait sa place.
-- **Peur annulée (`plugin.cpp`) :** les signalements d'une explosion annulée sont effacés, les gens ne la fuient plus.
-- **Voitures (`plugin.cpp`) :** une voiture qui n'a pas repris sa vitesse au relâchement est poussée pendant 0,15 s.
-- **Portières (`plugin.cpp`, `timeline.h`) :** l'ouverture des 6 portes est enregistrée, et remise au relâchement.
-- **Chargement des véhicules (`world.cpp`, `plugin.cpp`, `timeline.h`) :** un objet qui se décroche est raccroché à sa place exacte.
+### Fixed
+- **✅ Tested in-game — engine stalled after undoing a heavy crash (`world.cpp`, `plugin.cpp`, `timeline.h`):**
+  - Cause: a punctured fuel tank drains dry, and the game's vehicle repair does not refill fuel; a heavily damaged engine is also flagged "out of service". Either way, the game silently refuses to start.
+  - The flag is cleared and prior fuel restored right before starting. For 1.5 s after release, a stalling engine is restarted.
+  - Verified: destroyed tank (previously left the car dead), followed by several real crashes including a rollover—engine running, health 1.00, zero stalls.
+- **✅ Tested in-game — mod crash on release (`explosions.cpp`, test added):** an explosion already freed by the game during rewind was still being modified. The unit test fails on the old code and passes on the new; zero faults across subsequent rewinds.
+- **✅ Tested in-game — broken or bent props failing to restore (`world.cpp`, `plugin.cpp`, `timeline.h`):**
+  - Props replaced by fragments (benches): hidden by the game for a reason `SET_ENTITY_VISIBLE` does not clear. All active hide flags are now cleared.
+  - Signs and fences: breaking shortens the fragment list without setting a broken flag. A shorter list now counts as broken.
+  - Bent props (utility boxes, small bollards): nothing is missing, only bones rotated. Now compared against their rest pose.
+  - Props entering mod memory right before impact: treated as pre-existing so they still get repaired.
+  - Verified on before / impact / after captures: bench, STOP sign, two fence panels, utility box, and bollards. No conclusive evidence yet for the phone booth.
+- **🧪 Built offline (7/7 tests), NOT yet tested in-game — props, fragments, and signs failing to restore or sinking into the ground (`world.h`, `world.cpp`, `timeline.h`, `plugin.cpp`, `test.cpp`):**
+  - **Pre-impact rotation recorded (`world::movedObjects`, `eulerFromMatrix`):** previously only pre-impact position was saved while rotation was copied *after* impact, putting posts, signs, and bins back tilted or lying in the ground. Detection also triggers on pure tilt (`>= ~1.1°`) even if the base moved less than 2 cm.
+  - **Per-frame object polling (up from 10 Hz) + dedicated pass before peds/vehicles + 80 m radius:** world props converted or broken on the first impact frame are no longer missed between polls or starved by the 1 ms budget in crowds.
+  - **Broken fragments linked directly to their parent via the engine (`CObject+0x101 & 0x40`, `CObjectECS_C0A+0x27C`, `0x4DE7C70`):** no more guessing debris ownership; every torn piece (sign, fence, bumper, wheel, etc.) knows its exact parent. Even a stationary sign base is tracked as intact before breaking, and broken static `CBuilding` entities are repaired via `0x2BF83F0`.
+  - **True broken-piece counting (`fragCacheEntry+0x180`) + skeleton reset (`0x51E6CF0` -> `0x12F6B30`) + fragmented object poses:** partial breaks ("part of a sign") are caught on the first missing group, repair resets both pieces and bones to rest, and bent signs/barriers unbend backward.
+- **🧪 Built offline, NOT yet tested in-game — tracking and restoring all state changes (`plugin.cpp`, `world.cpp`, `timeline.h`):**
+  - Props: an object that was stationary at the target timestamp stays asleep on release (previously the mod woke it and it toppled over). Broken props are repaired (`FIX_OBJECT_FRAGMENT`) and their debris removed, matching vehicles.
+  - Props on a 2nd consecutive rewind: the pre-first-rewind position was reused as the baseline; it is now cleared.
+  - Doors: restored every frame during rewind rather than only on release, unlocked first.
+  - Engine, siren, alarm, locks: unified into a single table (`kSwitch`), one row per toggle.
+  - Angular velocity restored to vehicles and props released mid-motion.
+  - `SET_VEHICLE_UNDRIVEABLE` faulted on vehicles lacking that component (3 times on Dec 24, then disabled by ViceHook): now guarded before calling.
+  - Test harness: `mark` / `compare` also check all props, engines, doors, locks, and sirens.
+- **NPCs and vehicles resuming their actions (`tasks.cpp`, `plugin.cpp`):** the mod keeps a copy of each NPC's real task (driving, chasing, walking, etc.) and restores it on release if it changed. A passenger already exiting a moving car also resumes their prior action.
+- **Wanted stars (`plugin.cpp`):** wanted level rewinds live and is held for 1.5 s after release.
+- **Police memory restored (`police.cpp`):** police records (outfit, face, car, zone, red-star level, remaining timer) are sampled 4×/s and restored during rewind. A cleared alert is recreated. Record layout adapted from Kerosene (MIT).
+- **Clothing restored (`clothes.cpp`):** worn items (including hair and bags) and wardrobe state are recorded on change and restored. Method adapted from Kerosene (MIT).
+- **Focus mode (`plugin.cpp`):** pressing L3 + R3 simultaneously in a vehicle occasionally triggered focus mode; it is now cancelled immediately.
+- **Overlapping vehicles (`plugin.cpp`):** a vehicle spawned after the rewind target timestamp is deleted along with its occupants and cargo if another vehicle occupies its spot.
+- **Undone panic (`plugin.cpp`):** reports from an undone explosion are cleared so bystanders stop fleeing.
+- **Vehicles (`plugin.cpp`):** any vehicle that fails to resume its speed on release gets a 0.15 s push.
+- **Vehicle doors (`plugin.cpp`, `timeline.h`):** open angles of all 6 doors are recorded and restored on release.
+- **Vehicle cargo (`world.cpp`, `plugin.cpp`, `timeline.h`):** detached cargo objects reattach to their exact mount point.
+- **Audio crackling (`audio.cpp`):** the game uses the same copy function for intermediate mix inputs; the mod was mixing both into its buffer and playing chunks of each. It now hooks only the final output.
 
-- **Crépitements (`audio.cpp`) :** le jeu copie aussi, avec la même fonction, des sons qui entrent dans son mixage ; le mod les mêlait à la sortie et rejouait les deux par morceaux. Il ne touche plus qu'à la sortie finale.
+### In-game measurements
+- Cops who had exited their cruiser: put back inside, stay seated, and drive off (`0 -> 12.9 m/s` after ~2 s).
+- After an explosion: 23/24 people and vehicles resume immediately, the last one after ~3 s.
+- Three consecutive rewinds: 0/24 drivers exit their vehicles.
+- Police, 8 scenarios, records compared byte-for-byte before/after and stars verified on screen: none → 3 stars; 2 → 5; red stars → 3; car recognized then forgotten; car + outfit swap; alert cleared; evaded; alert ended at 2 stars.
+- Chase with live cops: continues for 12 s after release.
+- Outfit: 11 pieces changed, 0 differences after rewind, verified on screen.
+- Traffic: zero new vehicle stackups across 6 rewinds, 11 cars cleaned up.
+- Giant peach prop: blown off its pickup truck, returned attached, truck repaired, still intact over a minute later.
 
-### Mesuré en jeu
-- Flics descendus de leur voiture : remis dedans, ils y restent et repartent (0 → 12,9 m/s après environ 2 s).
-- Après une explosion : 23 personnes et voitures sur 24 repartent tout de suite, la dernière après environ 3 s.
-- Trois rembobinages de suite : 0 conducteur sur 24 descend de sa voiture.
-- Police, 8 cas, dossiers comparés octet par octet avant / après et étoiles vérifiées à l'écran : rien → 3 étoiles ; 2 → 5 ; rouges → 3 ; voiture reconnue puis oubliée ; changement de voiture et de tenue ; alerte levée ; semée ; alerte terminée à 2 étoiles.
-- Poursuite avec de vrais policiers : elle continue pendant 12 s après le relâchement.
-- Tenue : 11 pièces changées, 0 différence après le rembobinage, vérifié à l'écran.
-- Trafic : aucun nouvel empilement sur 6 rembobinages, 11 voitures effacées.
-- Pêche géante : explosée avec son pick-up, revenue attachée dessus, pick-up réparé, encore en place plus d'une minute après.
-
-### Problèmes rencontrés & limites connues
-- Une fois sur 4, le cas « voiture et tenue » a fini à 3 étoiles au lieu de 2, mesuré 3 s après le relâchement ; sans doute les policiers sur place. Au relâchement même, identique 3 fois sur 3.
-- Une baisse naturelle du niveau d'alerte (3 → 2 avec le temps) n'a pas été essayée.
-- Les vêtements ont été changés par le banc d'essai, pas dans un vrai placard ou magasin.
-- Une voiture pas encore arrivée dont la place est libre reste là, à son point d'arrivée.
-- Une fois, un chauffeur de semi est descendu après le relâchement ; non reproduit ensuite.
-- Portières : le journal en compte 1 ou 2 remises sur le trafic, mais l'image n'a pas été vérifiée.
-- **Crépitements pendant le rembobinage :** correction ci-dessus ; le cas qui les causait (une 2e source sonore active) ne s'est pas encore représenté depuis. Avant cela : Un son témoin joué par un autre programme et par Edge ressort intact du mélange de Windows. Reste à chercher du côté de la sortie audio (casque sans fil) ou de Brave.
-- Les PNJ d'une mission ne reçoivent pas de tâche ; les animaux non plus (cela les fige).
+### Known issues & limitations
+- In 1 out of 4 runs, the "car and outfit" case ended at 3 stars instead of 2 when checked 3 s after release—likely due to cops right on scene. At release itself, identical 3/3 times.
+- Natural wanted cooldown (3 → 2 stars over time) was not tested.
+- Outfit changes were driven by the test harness rather than an actual wardrobe or shop.
+- A vehicle that had not spawned yet whose spot is empty stays at its arrival point.
+- Once, a semi-truck driver exited after release; not reproduced since.
+- Doors: the log reports 1–2 restored on traffic, not yet visually verified.
+- **Audio crackling during rewind:** fix applied above; the triggering condition (a 2nd active audio source) has not recurred since. A reference sound played by another application came through the Windows mixer cleanly; still needs checking with other audio output devices or a browser active alongside the game.
+- Mission NPCs do not get tasks restored, nor do animals (doing so freezes them).
 
 ---
 
 ## v0.7.0 — 2026-12-24
-**Statut :** 🚧 En cours (roues, explosions et retour de la grenade : ✅ testés en jeu ; pare-chocs des PNJ, son inversé, profil criminel, parachutes, vélos/motos : pas encore vérifiés en jeu)
+**Status:** 🚧 In progress (wheels, explosions, and grenade return: ✅ tested in-game; NPC bumpers, reversed audio, criminal profile, parachutes, bikes/motorcycles: not yet verified in-game)
 
-### Ajouts & Corrections
-- **Animations inversées complètes même lors d'un changement d'arme/accessoire en main (`timeline.h`, `poses.cpp`, `poses_test.cpp`) :**
-  - Remappage désormais fait **part par part** (`PartRef` : pointeur de part + plage d'os) : lorsqu'une grenade, une arme ou un accessoire s'attache ou se détache (ce qui modifiait `partsHash` et faisait rejeter toute la pose de Lucia en `other`), chaque part intacte (notamment `Part 0` corps/bras/tête et `Part 3` cheveux) continue d'être rejouée à 100 % à l'envers sans aucun étirement de texture.
-- **Roues des véhicules (braquage gauche/droite + rotation des roues en arrière + suspension) (`poses.h`, `poses.cpp`, `world.h`, `world.cpp`, `timeline.h`, `plugin.cpp`) :**
-  - **Cause racine :** la fonction du jeu utilisée pour retrouver une entité (`0x526E340`) ne connaît que les piétons. Aucune voiture n'avait donc ses roues ni ses os enregistrés. Remplacée par `0x4372D0` (toutes les entités), aussi pour les trains.
-  - Le jeu réécrit les os des roues après les autres (`0x4E2A0D0`) : la pose est remise juste après (`onWheels`). Le vrai braquage est dans les os ; les champs `steer`/`susp` lus avant valaient toujours 0, supprimés.
-  - La voiture du joueur est enregistrée à chaque image (à 20 fois par seconde, les roues tournent trop vite). Un os illisible ne fait plus rejeter toute la pose.
-- **Réparation complète des voitures de PNJ (pare-chocs / pièces détachées) (`timeline.h`, `world.cpp`, `plugin.cpp`) :**
-  - Suivi de `GET_VEHICLE_NUM_OF_BROKEN_OFF_PARTS` et `GET_VEHICLE_NUM_OF_BROKEN_LOOSEN_PARTS` à chaque échantillon (intervalle dégâts abaissé à `0,25 s`, allocation de handles doublée à `24/appel`) : un pare-choc ou capot arraché déclenche immédiatement `SET_VEHICLE_FIXED` même si `body` reste à `1.00`.
-- **Fin des pièces de voiture en double après une explosion (`plugin.cpp`, `world.cpp`, `timeline.h`) :**
-  - **Cause :** un morceau arraché était traité comme un objet qui existait déjà avant l'explosion. Il restait donc à côté de la voiture réparée (jusqu'à 28 morceaux et roues pour deux voitures).
-  - Un objet né à moins de 10 m d'une voiture, au moment où elle perd une pièce ou explose, est maintenant un morceau de cette voiture. Il revient vers elle, disparaît quand elle se répare, et est supprimé au relâchement. Les débris du décor sont épargnés.
-  - `DELETE_ENTITY` ne supprimait rien : le jeu ne laisse un script supprimer que ce qui lui appartient (`SET_ENTITY_AS_MISSION_ENTITY` d'abord). Même correction pour les projectiles.
-- **Les voitures réparées ne rebrûlent plus (`plugin.cpp`) :** le feu laissé par une explosion annulée est éteint (15 m autour) ; avant, il pouvait refaire mourir la voiture quelques secondes plus tard.
-- **Pièces desserrées :** `GET_VEHICLE_NUM_OF_BROKEN_LOOSEN_PARTS` vaut 1 sur une voiture intacte et baisse ensuite ; il était lu à l'envers.
-- **Explosions toujours visibles & fin du trait orange sur les grenades (`particles.cpp`, `plugin.cpp`) :**
-  - **Cause racine :** rembobiner relançait des effets que le jeu avait déjà arrêtés (pots d'échappement, pneus) et plus rien ne les arrêtait ensuite. Ils s'accumulaient jusqu'à 512/512, et plus aucune explosion ne pouvait naître. Ils sont maintenant arrêtés à nouveau au bon moment.
-  - L'occupation est lue dans la vraie table du jeu, avec **64 emplacements** gardés libres.
-  - Suppression du trait 2D orange (`drawLine`) par-dessus la grenade/Molotov/roquette 3D quand son modèle 3D est présent.
-- **Son du jeu entièrement en marche arrière (`audio.h`, `audio.cpp`, `audio_test.cpp`) :**
-  - Hook direct du copier-canal PCM du moteur audio du jeu (`0x5267620`, appelé juste avant `ISpatialAudioObjectRenderStream::EndUpdatingAudioObjects` sur jusqu'à 12 canaux float32 48 kHz) — fonctionne sur tous les setups (stéréo, 5.1, 7.1/8ch, Spatial Audio et fallback VODKA, sans dépendance COM/WASAPI), avec anneau de 16 s par canal et fondus 5 ms anti-clic.
-- **Criminal Profile (Professionnel / Endurci / Violent / Psychopathe / Irrécupérable), Relationship & Police Heat (`stats.h`, `stats.cpp`, `stats_test.cpp`) :**
-  - Journal des écritures de stats (`SetInt` `0x330CC10`, `IncInt` `0x330C9C0`, `SetFloat` `0x330CD20`, `IncFloat` `0x330CAE0`) annulé en ordre inverse au relâchement, complété par le snapshot/rollback de `relationship.value`, `police.heat_tier` et des tables de scores de comportement dans `0xA94B7A8 -> +0x140`.
-- **Parachutes, vélos & motos (`timeline.h`, `plugin.cpp`) :**
-  - Suivi de `GET_PED_PARACHUTE_STATE` et `IS_PED_IN_PARACHUTE_FREE_FALL` limité au joueur (évite le fault sur les PNJ/animaux sans composant parachute) : empêche les chutes factices (`keepFalls`) en l'air, rouvre la voile si on revient en phase ouverte ou annule une ouverture prématurée si on revient en chute libre ; guidons et roues de vélos/motos suivis nativement.
+### Added & Fixed
+- **Full reversed animations even when swapping held weapons/props (`timeline.h`, `poses.cpp`, `poses_test.cpp`):**
+  - Remapping is now done **part by part** (`PartRef`: part pointer + bone range): when a grenade, weapon, or prop attaches or detaches (which changed `partsHash` and rejected Lucia's entire pose as `other`), every intact part (notably `Part 0` body/arms/head and `Part 3` hair) keeps replaying 100% backward with zero texture stretching.
+- **Vehicle wheels (left/right steering + backward wheel spin + suspension) (`poses.h`, `poses.cpp`, `world.h`, `world.cpp`, `timeline.h`, `plugin.cpp`):**
+  - **Root cause:** the game entity-lookup function used previously (`0x526E340`) only knows pedestrians, so no vehicle ever had its wheels or bones recorded. Replaced with `0x4372D0` (all entities), including trains.
+  - The game overwrites wheel bones after the rest (`0x4E2A0D0`): poses are now re-applied right after (`onWheels`). Real steering lives in the bones; the old `steer`/`susp` fields were always 0 and have been removed.
+  - The player's vehicle is sampled every frame (at 20 Hz, wheels spin too fast). One unreadable bone no longer causes the entire pose to be rejected.
+- **Full NPC vehicle repair (bumpers / detached parts) (`timeline.h`, `world.cpp`, `plugin.cpp`):**
+  - Track `GET_VEHICLE_NUM_OF_BROKEN_OFF_PARTS` and `GET_VEHICLE_NUM_OF_BROKEN_LOOSEN_PARTS` on every sample (damage poll interval lowered to `0.25 s`, handle allocation doubled to `24/call`): a torn-off bumper or hood immediately triggers `SET_VEHICLE_FIXED` even if `body` stays at `1.00`.
+- **No duplicate car debris after an explosion (`plugin.cpp`, `world.cpp`, `timeline.h`):**
+  - **Cause:** torn-off pieces were treated as pre-existing props and left sitting next to the repaired car (up to 28 parts and wheels for two cars).
+  - Any object spawned within 10 m of a car as it loses a part or explodes is now tagged as debris of that car: it flies back toward the car, disappears when the car is repaired, and is deleted on release. World props are untouched.
+  - `DELETE_ENTITY` was a no-op because the game only lets scripts delete mission-owned entities (`SET_ENTITY_AS_MISSION_ENTITY` first). Same fix applied to projectiles.
+- **Repaired cars no longer catch fire again (`plugin.cpp`):** fire left by an undone explosion is extinguished within 15 m; previously it could kill the car again seconds later.
+- **Loose parts:** `GET_VEHICLE_NUM_OF_BROKEN_LOOSEN_PARTS` is `1` on an intact car and drops afterward; it had been read backward.
+- **Always-visible explosions & removal of orange line on grenades (`particles.cpp`, `plugin.cpp`):**
+  - **Root cause:** rewinding restarted effects the game had already stopped (exhausts, tires) and nothing stopped them afterward, filling the pool to 512/512 until no new explosion could spawn. They are now stopped again at the right time.
+  - Pool usage is read from the real game table, keeping **64 slots** free.
+  - Removed the 2D orange `drawLine` overlay on top of 3D grenades/Molotovs/rockets when their 3D model is present.
+- **Full reversed game audio (`audio.h`, `audio.cpp`, `audio_test.cpp`):**
+  - Direct hook on the game audio engine's PCM channel copier (`0x5267620`, called right before `ISpatialAudioObjectRenderStream::EndUpdatingAudioObjects` across up to 12 float32 48 kHz channels)—works across all setups (stereo, 5.1, 7.1/8ch, Spatial Audio, and VODKA fallback, with no COM/WASAPI dependency), using a 16 s ring buffer per channel and 5 ms anti-click crossfades.
+- **Criminal Profile (Professional / Hardened / Violent / Psychopath / Irredeemable), Relationship & Police Heat (`stats.h`, `stats.cpp`, `stats_test.cpp`):**
+  - Stat write log (`SetInt` `0x330CC10`, `IncInt` `0x330C9C0`, `SetFloat` `0x330CD20`, `IncFloat` `0x330CAE0`) rolled back in reverse order on release, paired with snapshot/rollback of `relationship.value`, `police.heat_tier`, and behavior score tables at `0xA94B7A8 -> +0x140`.
+- **Parachutes, bicycles & motorcycles (`timeline.h`, `plugin.cpp`):**
+  - `GET_PED_PARACHUTE_STATE` and `IS_PED_IN_PARACHUTE_FREE_FALL` restricted to the player (avoids faulting on NPCs/animals without a parachute component): prevents bogus mid-air fall replays (`keepFalls`), reopens the canopy when rewinding into open-chute flight, or cancels an early pull when rewinding into freefall; bike/motorcycle handlebars and wheels tracked natively.
 
-### Vérification / Mesures
-- Compilation MSVC Release (`/W4 /WX`) : **0 erreur, 0 avertissement**.
-- Tests hors jeu (`ctest`) : **7/7 réussis** (`timeline`, `rewind_world`, `particles`, `poses`, `explosions`, `audio`, `stats`).
-- En jeu, roues : `wheels 0` -> `wheels 423` ; les os des roues avant tournent et braquent à gauche puis à droite pendant le rembobinage.
-- En jeu, grenade : explosion visible, puis fumée -> feu -> plus rien à l'envers ; le bras reprend la grenade, munitions `3 -> 4`.
-- En jeu, deux voitures explosées : 28 morceaux et roues -> 0 après rembobinage, voitures toujours intactes 21 s plus tard. Voiture de la circulation : 6 -> 0. Relâché avant l'explosion : épaves et morceaux restent.
-- En jeu, effets : 66 à 96 sur 512 après 8 rembobinages d'affilée (avant : 512/512).
+### Verification / Measurements
+- MSVC Release build (`/W4 /WX`): **0 errors, 0 warnings**.
+- Offline tests (`ctest`): **7/7 passed** (`timeline`, `rewind_world`, `particles`, `poses`, `explosions`, `audio`, `stats`).
+- In-game wheels: `wheels 0` -> `wheels 423`; front wheel bones spin and steer left/right during rewind.
+- In-game grenade: explosion visible, then smoke -> fire -> gone in reverse; arm catches the grenade back, ammo `3 -> 4`.
+- In-game two exploded cars: 28 parts and wheels -> 0 after rewind, cars still intact 21 s later. Traffic car: 6 -> 0. Released before explosion: wrecks and debris stay.
+- In-game effects: 66–96 out of 512 after 8 back-to-back rewinds (previously 512/512).
 
-### Problèmes rencontrés & limites connues
-- Grenade encore en l'air : sa suppression a la même correction que les morceaux de voiture, mais n'a pas été revérifiée en jeu (pas de manette branchée).
-- Les étincelles calculées par la carte graphique ne reculent pas : si on rembobine juste au moment de l'explosion, elles finissent leur course vers l'avant.
+### Known issues & limitations
+- Mid-air grenade deletion uses the same fix as car debris, not yet re-verified in-game (no controller connected during that check).
+- GPU-simulated sparks do not reverse: rewinding right as an explosion goes off lets them finish traveling forward.
 
 ---
 
 ## v0.6.1 — 2026-12-24
-**Statut :** ✅ Testé en jeu (`2/2` et `3/3 ghosts` propres, 0 plantage ; pistes animations/roues/pare-chocs reprises dans `v0.7.0`)
+**Status:** ✅ Tested in-game (`2/2` and `3/3 ghosts` clean, 0 crashes; animation/wheel/bumper follow-ups folded into `v0.7.0`)
 
-### Corrections
-- **Fin du bandeau géant « étiré » sur les projectiles / balles (`plugin.cpp`) :** `drawLine()` de ViceHook attend une largeur en **fraction de la hauteur de fenêtre** (`0.002f` ≈ 2 px en 1080p) et non en pixels ; passer `2.5f` / `4.0f` dessinait un bandeau de 250 % à 400 % de la hauteur de l'écran en diagonale par-dessus la grenade 3D. Passé à `0.0020f` (traînée de projectile) et `0.0040f` / `0.0018f` (balles), avec filtrage écran resserré (`[-0.05..1.05]`), filtrage de distance (`0,03..25 m`) et fenêtre d'affichage minimale (`0,15 s`) pour les trajectoires très courtes.
-- **Capture de 100 % des balles tirées (`world.h`, `world.cpp`, `plugin.cpp`) :** ajout du hook `CBullet::~CBullet` (`0x1206FC0`) qui enregistre les segments de chaque balle juste avant sa destruction (les tirs courts/à impact immédiat naissaient et disparaissaient dans la même frame avant le tick script, d'où `0 bullets` en `v0.6.0`).
-- **Cheveux de Lucia et os secondaires/scales (`timeline.h`, `poses.cpp`, `poses_test.cpp`) :**
-  - Sauvegarde et restauration du **scale** de chaque os (Lucia a 339 os avec `scale != 1.0`, dont les 43 os du Part 3 de la tête/cheveux à `scale = 1.05`) ainsi que des **transforms locaux** (`*skeleton + 0`) en plus des transforms object-space (`rows`).
-  - Ajout du hook post-passe (`0x4EECDC0`) appelé immédiatement après `0x4DA5740` : ré-applique la pose tenue si les contrôleurs secondaires/cheveux/expressions modifient le squelette juste après la passe principale.
-  - Validation anti-corruption (`validRow`) à la lecture des os (`NaN`/infini, quaternion hors norme, décalage aberrant).
-- **Oiseaux en vol qui ne tombent plus au sol (`timeline.h`, `plugin.cpp`) :** détection via `_GET_IS_BIRD` + hauteur au-dessus du sol (`> 0,7 m`). Les oiseaux en vol ne passent plus dans la logique de chute/ragdoll, gardent leurs tâches pendant le rembobinage, et reçoivent au relâchement une impulsion de portance + `TASK_FLY_TO_COORD` dans leur direction de vol.
+### Fixed
+- **Removed giant stretched ribbon on projectiles / bullets (`plugin.cpp`):** ViceHook's `drawLine()` expects width as a **fraction of window height** (`0.002f` ≈ 2 px at 1080p), not pixels; passing `2.5f` / `4.0f` drew a 250%–400% screen-height diagonal band over the 3D grenade. Changed to `0.0020f` (projectile trail) and `0.0040f` / `0.0018f` (bullets), with tighter screen clipping (`[-0.05..1.05]`), distance bounds (`0.03..25 m`), and minimum display window (`0.15 s`) for very short trajectories.
+- **100% bullet capture (`world.h`, `world.cpp`, `plugin.cpp`):** added `CBullet::~CBullet` hook (`0x1206FC0`) recording each bullet's segment right before destruction (short-range/instant-hit shots previously spawned and died within one frame before the script tick, yielding `0 bullets` in `v0.6.0`).
+- **Lucia's hair and secondary bones/scales (`timeline.h`, `poses.cpp`, `poses_test.cpp`):**
+  - Save and restore each bone's **scale** (Lucia has 339 bones with `scale != 1.0`, including all 43 Part 3 head/hair bones at `scale = 1.05`) plus **local transforms** (`*skeleton + 0`) alongside object-space transforms (`rows`).
+  - Added post-pass hook (`0x4EECDC0`) immediately after `0x4DA5740` to re-apply the held pose if secondary hair/expression controllers overwrite the skeleton after the main pass.
+  - Anti-corruption validation (`validRow`) when reading bones (`NaN`/inf, unnormalized quaternion, bogus offset).
+- **Flying birds no longer drop to the ground (`timeline.h`, `plugin.cpp`):** detected via `_GET_IS_BIRD` + height above ground (`> 0.7 m`). Flying birds skip fall/ragdoll logic, keep their tasks during rewind, and receive an upward lift impulse + `TASK_FLY_TO_COORD` along their flight heading on release.
 
-### Vérification / Mesures
-- Compilation MSVC Release (`/W4 /WX`) : **0 erreur, 0 avertissement**.
-- Tests hors jeu (`ctest`) : **5/5 réussis** (dont `poses_test` vérifiant `scale`, `locals` et ré-application après `kPostPass`).
+### Verification / Measurements
+- MSVC Release build (`/W4 /WX`): **0 errors, 0 warnings**.
+- Offline tests (`ctest`): **5/5 passed** (including `poses_test` verifying `scale`, `locals`, and re-application after `kPostPass`).
 
 ---
 
 ## v0.6.0 — 2026-12-24
-**Statut :** ✅ Testé en jeu (3 bugs visuels/comportementaux identifiés et corrigés en `v0.6.1`)
+**Status:** ✅ Tested in-game (3 visual/behavioral bugs identified and fixed in `v0.6.1`)
 
-### Ajouts
-- **Balles de pistolet / fusil qui rentrent dans le canon (`world.cpp`, `plugin.cpp`) :**
-  - Lecture directe de la liste des balles actives du moteur (`CBulletManager` à `0x95874F8` / `0x95871D8`), enregistrant chaque trajet exact `canon -> impact` (joueur et PNJ dans un rayon de 120 m).
-  - Pendant le rembobinage : l'impact de balle s'efface au mur/véhicule au moment exact où la balle en ressort, puis un trait lumineux doré/blanc-chaud remonte en 3D depuis l'impact jusque dans le canon de l'arme (suivi du `+1` dans le chargeur).
-- **Retour visuel en 3D des grenades, Molotovs, bombes collantes et roquettes après explosion (`timeline.h`, `plugin.cpp`) :**
-  - Enregistrement de la clé de modèle 64 bits (`GET_ENTITY_MODEL`) de chaque projectile lancé.
-  - Même si le projectile a déjà explosé et été détruit par le jeu, le mod fait réapparaître un objet 3D sans collision identique au début du rembobinage : dès que le curseur repasse l'explosion, la grenade / bouteille Molotov / roquette sort de la boule de feu qui se referme, repart en tournant sur sa trajectoire exacte avec une légère traînée, et rentre dans la main / le lanceur au moment du `+1` (puis est proprement supprimée au relâchement).
+### Added
+- **Pistol / rifle bullets flying back into the barrel (`world.cpp`, `plugin.cpp`):**
+  - Direct read of the engine's active bullet list (`CBulletManager` at `0x95874F8` / `0x95871D8`), recording each exact `muzzle -> impact` path (player and NPCs within 120 m).
+  - During rewind: the wall/vehicle bullet decal disappears the exact moment the bullet leaves it, then a warm gold/white tracer zips back in 3D from the impact into the weapon barrel (followed by `+1` in the magazine).
+- **3D visual return of grenades, Molotovs, sticky bombs, and rockets after explosion (`timeline.h`, `plugin.cpp`):**
+  - Records the 64-bit model hash (`GET_ENTITY_MODEL`) of every thrown/fired projectile.
+  - Even after the projectile has exploded and been destroyed by the game, the mod spawns a matching collisionless 3D prop at rewind start: as the cursor passes back through the explosion, the grenade / Molotov / rocket emerges from the collapsing fireball, spins backward along its exact trajectory with a faint trail, and enters the hand / launcher at the `+1` instant (then cleans itself up on release).
 
-### Problèmes rencontrés & limites connues
-- **Constaté en jeu (24/12 01:34) :**
-  - `drawLine` appelé avec `2.5f`/`4.0f` au lieu de fractions d'écran (`0.002f`/`0.004f`), créant un bandeau géant traversant l'écran sur les projectiles qui reviennent.
-  - `0 bullets (0 drawn)` dans `ViceHook.log` car les balles à impact rapide étaient détruites avant le tick script.
-  - Cheveux de Lucia parfois détachés/étirés du crâne (transforms locaux + scales + passe post-squelette `0x4EECDC0` non restaurés).
-  - Oiseaux en vol tombant au sol au relâchement (perte de tâche de vol après dégel).
-  - Tous corrigés en **`v0.6.1`**.
-- Les douilles éjectées ne sont pas encore suivies séparément.
+### Known issues & limitations
+- **Observed in-game (Dec 24 01:34):**
+  - `drawLine` called with `2.5f`/`4.0f` instead of screen fractions (`0.002f`/`0.004f`), creating a giant ribbon across the screen on returning projectiles.
+  - `0 bullets (0 drawn)` in `ViceHook.log` because fast-impact bullets were destroyed before the script tick.
+  - Lucia's hair occasionally detached/stretched from the skull (local transforms, scales, and post-skeleton pass `0x4EECDC0` not yet restored).
+  - Flying birds dropping to the ground on release (flight task lost after unfreeze).
+  - All fixed in **`v0.6.1`**.
+- Ejected shell casings are not tracked separately yet.
 
-### Vérification / Mesures
-- Compilation MSVC Release (`/W4 /WX`) : **0 erreur, 0 avertissement** ; **5/5 tests hors jeu réussis**.
-- **Mesures réelles en jeu (`ViceHook.log`, session du 24/12 01:34) :** 0 plantage, `3–4 ghosts` créés par rembobinage, `1 proj undone`, `0 bullets (0 drawn)`, `987–995` particules replacées (`16 kept alive`), `apply 3,07–5,52 ms`.
+### Verification / Measurements
+- MSVC Release build (`/W4 /WX`): **0 errors, 0 warnings**; **5/5 offline tests passed**.
+- **In-game measurements (`ViceHook.log`, Dec 24 01:34 session):** 0 crashes, `3–4 ghosts` created per rewind, `1 proj undone`, `0 bullets (0 drawn)`, `987–995` particles restored (`16 kept alive`), `apply 3.07–5.52 ms`.
 
 ---
 
 ## v0.5.2 — 2026-12-24
-**Statut :** ✅ Testé en jeu (pool d'effets débloqué et projectiles annulés confirmés)
+**Status:** ✅ Tested in-game (effect pool unblocked and undone projectiles confirmed)
 
-### Corrections
-- **Correction des explosions sans visuel (saturation 512/512 du pool d'effets, `particles.cpp`) :** en `v0.5.1`, garder 120 à 160 effets d'ambiance vides/GPU (0 particule CPU) remplissait les 512 emplacements du pool d'effets du jeu (`512 effects`), empêchant les nouvelles explosions de créer leur boule de feu. Désormais :
-  - les effets n'ayant produit **aucune particule CPU** ne sont plus jamais retenus ;
-  - les anciens effets non retenus sont nettoyés de `g_effects` pour connaître la pression réelle ;
-  - le plafond retenu (`dynamicHeldCap`, max 96) s'adapte dynamiquement pour toujours laisser **au moins 96 emplacements libres** dans le pool de 512 pour les nouvelles explosions et flammes.
-- **Moins de micro-réparations parasites (`timeline.h`) :** seuil de réparation partielle relevé de `0,1 %` à `1 %` (`0.01f`) pour éviter les réparations répétées sur de minuscules dérives moteur/réservoir (`body 1.00 -> 1.00, old dents kept`).
-- **Munitions finies sur la commande `give` (`lab/lab.cpp`) :** désactive les munitions infinies et met **20 munitions** sur les 5 armes explosives pour pouvoir vérifier le retour `+1` au rembobinage.
+### Fixed
+- **Invisible explosions fixed (512/512 effect pool exhaustion, `particles.cpp`):** in `v0.5.1`, keeping 120–160 empty/GPU-only ambient effects (0 CPU particles) alive filled all 512 slots of the game's effect pool (`512 effects`), preventing new explosions from spawning fireballs. Now:
+  - effects that produced **zero CPU particles** are never kept alive;
+  - old unkept effects are pruned from `g_effects` to reflect true pressure;
+  - the held cap (`dynamicHeldCap`, max 96) adapts dynamically so **at least 96 slots stay free** in the 512-slot pool for new explosions and fires.
+- **Fewer spurious micro-repairs (`timeline.h`):** partial repair threshold raised from `0.1%` to `1%` (`0.01f`) to stop repeated repairs on tiny engine/fuel drift (`body 1.00 -> 1.00, old dents kept`).
+- **Finite ammo on the `give` test command (`lab/lab.cpp`):** disables infinite ammo and sets **20 rounds** on the 5 explosive weapons so `+1` ammo rewind can be verified.
 
-### Problèmes rencontrés & limites connues
-- Les projectiles déjà explosés et les balles de pistolet/fusil n'avaient pas encore de retour visuel jusque dans la main / le canon (ajouté en `v0.6.0`).
+### Known issues & limitations
+- Already-exploded projectiles and gunfire bullets did not yet have a visual return into the hand/barrel (added in `v0.6.0`).
 
-### Vérification / Mesures
-- Compilation MSVC Release (`/W4 /WX`) : **0 erreur, 0 avertissement** ; **5/5 tests hors jeu réussis**.
-- **Mesures réelles en jeu (`ViceHook.log`, session du 24/12 01:21) :** effets retenus descendus de `160` à `16 kept alive`, `1 266 – 1 343` particules replacées par image, `1 proj undone` confirmé sur chaque lancer, `apply 2,76 – 3,04 ms`, `0` plantage.
+### Verification / Measurements
+- MSVC Release build (`/W4 /WX`): **0 errors, 0 warnings**; **5/5 offline tests passed**.
+- **In-game measurements (`ViceHook.log`, Dec 24 01:21 session):** kept effects dropped from `160` to `16 kept alive`, `1,266–1,343` particles restored per frame, `1 proj undone` confirmed on every throw, `apply 2.76–3.04 ms`, `0` crashes.
 
 ---
 
 ## v0.5.1 — 2026-12-24
-**Statut :** ✅ Testé en jeu (projectiles annulés confirmés, mais pool d'effets saturé à 512/512 bloquant le visuel des explosions — corrigé en `v0.5.2`)
+**Status:** ✅ Tested in-game (undone projectiles confirmed, but 512/512 effect pool exhaustion blocked explosion visuals — fixed in `v0.5.2`)
 
-### Ajouts
-- **Rembobinage des munitions, chargeurs et armes en main (`plugin.cpp`) :** enregistrement continu de l'arme tenue, du nombre total de munitions par type (pistolets, fusils, grenades, Molotovs, bombes collantes, roquettes…) et du chargeur en cours. Pendant le rembobinage, le compteur de munitions et le chargeur remontent en temps réel, et si la dernière grenade/arme avait été lâchée ou changée, elle revient en main.
-- **Suivi temps réel des projectiles en vol (`world.cpp`, `plugin.cpp`) :** lecture directe du pool de projectiles du jeu (`0x99AAF70`) à chaque image. Une grenade, un Molotov ou une roquette encore en l'air repart à l'envers vers la main ; si le rembobinage remonte avant le lancer, le projectile est caché puis supprimé au relâchement pour ne pas exploser une seconde fois.
+### Added
+- **Ammo, magazine, and held weapon rewind (`plugin.cpp`):** continuous recording of the equipped weapon, total ammo per type (pistols, rifles, grenades, Molotovs, sticky bombs, rockets, etc.), and current magazine count. During rewind, ammo and magazine counters tick back up in real time, and if the last grenade/weapon was dropped or swapped, it returns to the player's hand.
+- **Live tracking of projectiles in flight (`world.cpp`, `plugin.cpp`):** direct read of the game's projectile pool (`0x99AAF70`) every frame. A grenade, Molotov, or rocket still in mid-air flies backward into the hand; if rewound before the throw, it is hidden and deleted on release so it does not explode a second time.
 
-### Corrections
-- **Fin des textures étirées / « qui bavent » sur les PNJ frappés (`poses.cpp`, `timeline.h`, `plugin.cpp`) :** le remappage d'os entre niveaux de détail de la `v0.5.0` pouvait écraser seulement une partie du squelette (ou remapper après perte d'un chapeau/accessoire qui décale les indices), laissant certains os bloqués dans la pose en direct. Le remappage exige désormais des parties de modèle strictement identiques (`partsHash`) **et** 100 % des os courants couverts (`matched == count`). Les PNJ ne sautent plus non plus la mise à jour de position/rotation.
-- **Relâchement propre en pleine chute ou bagarre (`plugin.cpp`) :** la poursuite forcée d'une chute (`keepFalls`) ne se déclenche plus que si le PNJ est vraiment au sol ou mort (`drop >= 0,35 m`), au lieu de forcer un PNJ encore presque debout à tomber puis se relever entièrement. Suppression du conflit entre `g_easing` et `g_falls`, délai de relevé réduit à `0,5 s`, et libération immédiate si le joueur refrappe le PNJ pendant la transition.
+### Fixed
+- **Eliminated stretched / "smearing" textures on hit NPCs (`poses.cpp`, `timeline.h`, `plugin.cpp`):** the `v0.5.0` LOD bone remapping could overwrite only part of a skeleton (or remap after losing a hat/accessory shifted indices), leaving some bones stuck in the live pose. Remapping now requires identical model parts (`partsHash`) **and** 100% coverage of current bones (`matched == count`). NPCs also no longer skip position/rotation updates.
+- **Clean release mid-fall or mid-fight (`plugin.cpp`):** forced fall continuation (`keepFalls`) now only triggers if the NPC is actually down or dead (`drop >= 0.35 m`), instead of forcing a nearly upright NPC to fall and get back up. Removed the conflict between `g_easing` and `g_falls`, lowered stand-up delay to `0.5 s`, and immediately release control if the player hits the NPC again during the transition.
 
-### Problèmes rencontrés & limites connues
-- **Saturation 512/512 du pool d'effets en jeu** (`512 effects, 120–160 kept alive, 0 evicted`) : les effets d'ambiance vides retenus bouchaient le pool et empêchaient les nouvelles explosions d'afficher leur boule de feu (corrigé en `v0.5.2`).
-- Micro-réparations répétées `body 1.00 -> 1.00, old dents kept` sur petites variations moteur/réservoir (corrigé en `v0.5.2`).
-- Si une grenade ou un Molotov a **déjà explosé** (objet supprimé par le jeu), l'explosion et le feu reviennent à l'envers et le `+1` revient bien dans la main/munitions, mais l'objet physique de la grenade déjà détruite ne réapparaît pas encore en vol entre l'explosion et la main.
-- Les balles de pistolet/fusil sont instantanées dans le moteur : le chargeur et les munitions remontent bien, mais il n'y a pas encore de traînée de balle visuelle à l'envers.
+### Known issues & limitations
+- **512/512 effect pool saturation in-game** (`512 effects, 120–160 kept alive, 0 evicted`): empty ambient effects kept alive clogged the pool and prevented new explosions from displaying fireballs (fixed in `v0.5.2`).
+- Repeated `body 1.00 -> 1.00, old dents kept` micro-repairs on minor engine/fuel fluctuations (fixed in `v0.5.2`).
+- If a grenade or Molotov has **already exploded** (deleted by the game), the explosion and fire rewind and `+1` returns to hand/ammo, but the destroyed projectile mesh does not reappear in flight between explosion and hand yet.
+- Pistol/rifle bullets are hitscan in the engine: magazine and ammo rewind properly, but there is no reversed bullet tracer yet.
 
-### Vérification / Mesures
-- Compilation MSVC Release (`/W4 /WX`) : **0 erreur, 0 avertissement** ; **5/5 tests hors jeu réussis**.
-- **Mesures réelles en jeu (`ViceHook.log`, session du 24/12 01:13–01:16) :** `1 proj undone` confirmé sur 3 lancers consécutifs, `apply 2,85 – 3,59 ms`, `0` plantage ; saturation `512 effects` identifiée et corrigée en `v0.5.2`.
+### Verification / Measurements
+- MSVC Release build (`/W4 /WX`): **0 errors, 0 warnings**; **5/5 offline tests passed**.
+- **In-game measurements (`ViceHook.log`, Dec 24 01:13–01:16 session):** `1 proj undone` confirmed on 3 consecutive throws, `apply 2.85–3.59 ms`, `0` crashes; `512 effects` saturation identified and fixed in `v0.5.2`.
 
 ---
 
 ## v0.5.0 — 2026-12-24
-**Statut :** ✅ Testé en jeu (aucun plantage ; 2 bugs de comportement repérés et traités en `v0.5.1`)
+**Status:** ✅ Tested in-game (zero crashes; 2 behavioral bugs found and addressed in `v0.5.1`)
 
-### Corrections
-- **Plafond de 400 handles supprimé (`world.cpp`) :** lecture directe du vrai pool de handles du jeu (`0x98F84A0`, vérifié via `0xD3BB32`). Le mod alloue désormais dynamiquement tant qu'il reste au moins 25 % (minimum 128 emplacements) libres dans le pool, et donne la priorité aux véhicules les plus proches du joueur au lieu de parcourir le pool dans l'ordre brut.
-- **Réparation des véhicules calibrée pour GTA VI (`timeline.h`, `plugin.cpp`) :** les natives `GET/SET_VEHICLE_BODY_HEALTH`, `ENGINE_HEALTH` et `PETROL_TANK_HEALTH` fonctionnent sur une échelle `0.0 .. 1.0` dans GTA VI (et non `0 .. 1000` comme dans GTA V). Les seuils de détection petit choc / gros choc sont recalibrés (avec compatibilité automatique `0..1000` pour le simulateur), le journal affiche `%.2f -> %.2f`, et l'état de dégâts suivi est mis à jour immédiatement après réparation pour éviter les appels en boucle pendant que `SET_VEHICLE_FIXED` se propage.
-- **Réserve d'effets fumée/feu priorisée (`particles.cpp`) :** suivi du pic de particules CPU par nuage/effet, plafond souple ramené à 160 effets (sur 512) avec éviction propre des effets d'ambiance vides ou plus anciens au profit des gros effets récents (explosions, Molotovs). Ajout de gardes sur pointeurs nuls (`effect[+0]` et `cloud[+0x90]`).
-- **Remappage des animations entre niveaux de détail (`poses.cpp`, `timeline.h`) :** lorsque le niveau de détail (LOD) d'un personnage ou véhicule change, le mod réinjecte désormais chaque os commun en passant par la table `boneId -> row` du modèle (mise en cache par layout, zéro allocation par image) au lieu d'abandonner toute la pose.
-- **Protection contre le crash moteur `0x1FD4CFE` (`explosions.cpp`) :** cause identifiée dans le binaire du jeu (`0x1FD4C30`) — lorsque le jeu teste une entité non-piéton (ex. véhicule) qui possède un piéton attaché avec un sous-objet `0x4F01450` actif, l'instruction à `+0x1FD4CFE` déréférence `rbx` nul (`[rbx + 0x5A1]`). Un garde sur `0x1FD4C30` intercepte uniquement ce cas précis (sans fuite de verrou) et compte les plantages évités (`fireGuard`).
+### Fixed
+- **400-handle cap removed (`world.cpp`):** direct read of the game's real handle pool (`0x98F84A0`, verified via `0xD3BB32`). The mod now allocates dynamically as long as at least 25% (minimum 128 slots) remain free, and prioritizes vehicles closest to the player instead of scanning in raw pool order.
+- **Vehicle repair calibrated for GTA VI (`timeline.h`, `plugin.cpp`):** `GET/SET_VEHICLE_BODY_HEALTH`, `ENGINE_HEALTH`, and `PETROL_TANK_HEALTH` use a `0.0..1.0` scale in GTA VI (not `0..1000` as in GTA V). Minor/major hit thresholds were recalibrated (with automatic `0..1000` compatibility for the simulator), the log prints `%.2f -> %.2f`, and tracked damage state updates immediately after repair to stop repeated calls while `SET_VEHICLE_FIXED` propagates.
+- **Prioritized smoke/fire effect budget (`particles.cpp`):** tracks peak CPU particle count per cloud/effect, lowers soft cap to 160 effects (out of 512), and cleanly evicts empty or older ambient effects in favor of large recent ones (explosions, Molotovs). Added null-pointer guards (`effect[+0]` and `cloud[+0x90]`).
+- **Cross-LOD animation remapping (`poses.cpp`, `timeline.h`):** when a character or vehicle changes LOD, the mod now reinjects every shared bone through the model's `boneId -> row` table (cached per layout, zero per-frame allocations) instead of dropping the whole pose.
+- **Guard against engine crash `0x1FD4CFE` (`explosions.cpp`):** cause identified in the game binary (`0x1FD4C30`)—when testing a non-ped entity (e.g. a vehicle) that has an attached ped with an active `0x4F01450` sub-object, the instruction at `+0x1FD4CFE` dereferences a null `rbx` (`[rbx + 0x5A1]`). A guard on `0x1FD4C30` intercepts only this exact case (without leaking locks) and counts avoided crashes (`fireGuard`).
 
-### Optimisations
-- **Enregistrement priorisé par distance (`plugin.cpp`) :** tri des entités proches en premier ; passe prioritaire à **20 Hz** (`0,05 s`) pour tout ce qui est à ≤ 45 m et les objets déplacés, puis partage du budget restant (`1 ms`) à **~8 Hz** (45–100 m) et **~3 Hz** (100–200 m). Lecture des squelettes (`poses::read`) coupée au-delà de 80 m.
-- **Rembobinage allégé (`plugin.cpp`) :** construction une seule fois au début du rembobinage d'une liste plate `g_active` ne contenant que les entités réellement existantes (véhicules d'abord), élimination des doubles parcours et recherches dans `std::map` à chaque image, saut des appels `SET_ENTITY_COORDS`/`ROTATION` quand une entité figée n'a pas bougé (< 1 cm / 0,005 rad), et mesure directe du temps d'application (`apply X.XX ms`).
+### Optimizations
+- **Distance-prioritized recording (`plugin.cpp`):** entities sorted nearest-first; priority pass at **20 Hz** (`0.05 s`) for everything within 45 m and moved props, splitting the remaining `1 ms` budget at **~8 Hz** (45–100 m) and **~3 Hz** (100–200 m). Skeleton reads (`poses::read`) disabled beyond 80 m.
+- **Lighter rewind loop (`plugin.cpp`):** builds a flat `g_active` list of live entities once at rewind start (vehicles first), eliminating duplicate scans and per-frame `std::map` lookups, skipping `SET_ENTITY_COORDS`/`ROTATION` for stationary entities (< 1 cm / 0.005 rad), and directly timing apply cost (`apply X.XX ms`).
 
-### Problèmes rencontrés & limites connues
-- **Textures étirées sur PNJ frappés** (remappage LOD partiel trop permissif — corrigé en `v0.5.1`).
-- **PNJ forcé de tomber/se relever au relâchement** même encore presque debout (corrigé en `v0.5.1`).
-- **Munitions / grenades / balles non rembobinées** (ajouté en `v0.5.1`).
-- **Toujours hors périmètre :** étincelles/débris GPU, lumière au sol des explosions, objets cassés en morceaux, sons à l'envers.
+### Known issues & limitations
+- **Stretched textures on hit NPCs** (overly permissive partial LOD remapping — fixed in `v0.5.1`).
+- **NPCs forced to fall/get up on release** even when nearly upright (fixed in `v0.5.1`).
+- **Ammo / grenades / bullets not rewound** (added in `v0.5.1`).
+- **Still out of scope:** GPU sparks/debris, explosion ground light, shattered props, reversed audio.
 
-### Vérification / Mesures
-- Compilation MSVC Release (`/W4 /WX`) : **0 erreur, 0 avertissement** ; **5/5 tests hors jeu réussis**.
-- **Mesures réelles en jeu (`ViceHook.log`, session du 24/12 00:56–01:04) :**
-  - **Stabilité :** 0 plantage sur toute la session (explosions, voitures, combats inclus).
-  - **Handles :** plafond 400 dépassé sans blocage (`338/1850`, `+602` handles créés au total).
-  - **Performances :** enregistrement `0,53 – 1,00 ms/image` ; rembobinage `apply 0,76 – 3,67 ms/image` (contre jusqu'à 9 ms avant).
-  - **Réparation véhicules :** santé carrosserie lue et restaurée étape par étape (`0.45 -> 0.46 -> 0.54 -> 0.75 -> 0.93 -> 1.00`), distinction `old dents kept` / `dents too` active.
-  - **Explosions :** `2 explosions undone` confirmées à l'envers.
+### Verification / Measurements
+- MSVC Release build (`/W4 /WX`): **0 errors, 0 warnings**; **5/5 offline tests passed**.
+- **In-game measurements (`ViceHook.log`, Dec 24 00:56–01:04 session):**
+  - **Stability:** 0 crashes across the entire session (explosions, driving, combat included).
+  - **Handles:** passed the 400 cap cleanly (`338/1850`, `+602` total handles created).
+  - **Performance:** recording `0.53–1.00 ms/frame`; rewind `apply 0.76–3.67 ms/frame` (down from up to 9 ms).
+  - **Vehicle repair:** body health read and restored step by step (`0.45 -> 0.46 -> 0.54 -> 0.75 -> 0.93 -> 1.00`), `old dents kept` / `dents too` distinction active.
+  - **Explosions:** `2 explosions undone` confirmed running in reverse.
 
 ---
 
 ## v0.4.0 — 2026-12-24
-**Statut :** ✅ Testé en jeu (partiel : feu/passants vérifiés ; crash survenu pendant un test Molotov)
+**Status:** ✅ Tested in-game (partial: fire/pedestrians verified; crash occurred during a Molotov test)
 
-### Ajouts
-- Rejeu réel de la **boule de feu et de la fumée** à l'envers : ajout des appels moteur de fin d'image d'un nuage (`0x50E1E20`, `0x5125A50`, `0x51259D0`) et enregistrement des bornes d'IDs de particules (`+0x3DC` / `+0x3E4`).
-- Gestion des **chutes interrompues** (`keepFalls` / `playFalls`) : si le joueur relâche en plein milieu d'une chute, la fin de la chute enregistrée continue avant que le passant ne se relève.
-- Conversion debout/allongé (`standUp`) à l'enregistrement des corps en ragdoll pour éviter que les passants ranimés ne s'enfoncent dans le sol.
-- **Trains** à l'envers (pilotage des vitesses sur rail) et **effacement des marques** de brûlé/sang au passage du moment de l'explosion ou de la mort *(codés, non encore validés en jeu)*.
-- Touche de rechargement à chaud configurée sur **P** (pratique pour clavier 60 %).
+### Added
+- True reversed playback of **fireballs and smoke**: added engine end-of-frame cloud calls (`0x50E1E20`, `0x5125A50`, `0x51259D0`) and recorded particle ID bounds (`+0x3DC` / `+0x3E4`).
+- **Interrupted fall handling** (`keepFalls` / `playFalls`): releasing mid-fall lets the remainder of the recorded fall finish before the pedestrian gets back up.
+- Standing/prone conversion (`standUp`) when recording ragdolls so revived pedestrians no longer sink into the ground.
+- Reversed **trains** (rail speed control) and **decal cleanup** (scorch/blood marks removed as rewind passes the explosion or death timestamp) *(implemented, not yet validated in-game)*.
+- Hot-reload key set to **P** (convenient for 60% keyboards).
 
-### Corrections
-- Un petit rembobinage après une mort laisse désormais la personne morte au sol au lieu de la réanimer instantanément.
-- Déplacement du passant à sa position debout *avant* `RESURRECT_PED` : plus de passants sous la carte lors des tests de masse (27 puis 29 morts).
+### Fixed
+- A short rewind after a death now leaves the person dead on the ground instead of instantly reviving them.
+- Moving pedestrians to their standing position *before* `RESURRECT_PED`: no more peds under the map during mass tests (27, then 29 deaths).
 
-### Problèmes rencontrés & limites connues
-- **Crash non résolu (00:19:56)** : accès mémoire à `0x5A1` à `image+0x1FD4CFE`, ~1,5 s après le rembobinage d'un Molotov. Le désassemblage montre un déréférencement de `rbx` nul dans la boucle sur les entités attachées.
-- **Saturation en jeu normal** (observée dans `ViceHook.log`) : `200/200` effets gardés en vie, `323/400` handles consommés en quelques minutes, `vehicle repaired, body 1 -> 1` en boucle, et jusqu'à `2 195` poses ignorées sur changement de LOD.
-- **Non couverts :** étincelles et débris GPU, lumière au sol des explosions, objets cassés en morceaux, sons à l'envers.
-- Une chute rejouée (`playFalls`) est figée sur son trajet et ne réagit pas aux collisions.
+### Known issues & limitations
+- **Unresolved crash (00:19:56):** memory access at `0x5A1` in `image+0x1FD4CFE`, ~1.5 s after rewinding a Molotov. Disassembly shows a null `rbx` dereference in the attached-entity loop.
+- **Pool exhaustion in normal play** (seen in `ViceHook.log`): `200/200` kept effects, `323/400` handles consumed in a few minutes, `vehicle repaired, body 1 -> 1` in a loop, and up to `2,195` poses skipped on LOD changes.
+- **Not covered:** GPU sparks and debris, explosion ground light, broken props, reversed audio.
+- Replayed falls (`playFalls`) follow their recorded path rigidly and do not react to collisions.
 
-### Vérification / Mesures
-- 5/5 tests hors jeu passent (`b.sh`).
-- En jeu : boule de feu et fumée confirmées à l'envers, chutes confirmées, résurrections de masse sans enfoncement dans le sol.
+### Verification / Measurements
+- 5/5 offline tests pass (`b.sh`).
+- In-game: reversed fireballs and smoke confirmed, falls confirmed, mass resurrections without sinking into the ground.
 
 ---
 
 ## v0.3.0 — 2026-12-23
-**Statut :** ✅ Testé en jeu
+**Status:** ✅ Tested in-game
 
-### Ajouts
-- Module **explosions** (`explosions.cpp`) : gel des explosions actives pendant le rembobinage, annulation si retour avant naissance, reprise avec le temps restant sinon, arrêt de la secousse caméra.
-- Suivi des **objets déplacés** (poubelles, caisses, etc.) dans un rayon de 60 m (`world::movedObjects`).
-- Banc de test automatisé `RewindLab.asi` (`lab/lab.cpp`) piloté par `RewindLab.txt`.
+### Added
+- **Explosions module** (`explosions.cpp`): freezes active explosions during rewind, cancels them if rewound before birth or resumes with remaining duration otherwise, and stops camera shake.
+- Tracking of **moved props** (trash cans, crates, etc.) within 60 m (`world::movedObjects`).
+- Automated test harness `RewindLab.asi` (`lab/lab.cpp`) driven by `RewindLab.txt`.
 
-### Corrections
-- Contournement d'une incompatibilité MinHook sur une instruction AVX (`0x4AD8D90`) qui empêchait le module particules de s'accrocher au jeu.
+### Fixed
+- Worked around a MinHook incompatibility on an AVX instruction (`0x4AD8D90`) that prevented the particles module from hooking the game.
 
-### Problèmes rencontrés & limites connues
-- Première passe en jeu : les particules étaient remises en mémoire mais disparaissaient à l'écran (étape de rendu sautée — corrigée en `v0.4.0`).
-- Coût mesuré jusqu'à **9 ms/image** pendant le rembobinage.
+### Known issues & limitations
+- First in-game pass: particles were restored in memory but disappeared on screen (render step skipped — fixed in `v0.4.0`).
+- Measured up to **9 ms/frame** during rewind.
 
 ---
 
 ## v0.2.0 — 2026-12-23
-**Statut :** 🧪 Compilé hors jeu (puis intégré dans `v0.3.0`)
+**Status:** 🧪 Built offline (subsequently integrated into `v0.3.0`)
 
-### Ajouts
-- **Animations à l'envers** (`poses.cpp`) : enregistrement et réinjection des os des squelettes avec fondu doux (`ease`) au relâchement.
-- **Particules CPU** (`particles.cpp`) : enregistrement des nuages et maintien en vie des effets terminés.
-- **Dégâts véhicules** (`repairFor`) : distinction petit choc / gros choc pour ne réparer que ce que l'impact rembobiné a coûté.
-- Rembobinage de l'heure du jeu, respect des entités figées par les missions, accès direct aux pools pour capter le trafic sans handle (plafonné à 400).
+### Added
+- **Reversed animations** (`poses.cpp`): recording and reinjection of skeleton bones with smooth easing (`ease`) on release.
+- **CPU particles** (`particles.cpp`): cloud recording and keeping finished effects alive.
+- **Vehicle damage** (`repairFor`): minor vs. major hit distinction so only damage caused after the target timestamp is repaired.
+- Game clock rewind, respect for mission-frozen entities, and direct pool access to capture traffic without handles (capped at 400).
 
-### Optimisations
-- Étalement de l'enregistrement sur un budget de **1 ms/image** (contre 2 à 4 ms en V1).
-- Vitesse de rembobinage passée de ×1,5 à **×1,0** ; délai de maintien **L3+R3** porté à 0,3 s.
+### Optimizations
+- Spread recording across a **1 ms/frame** budget (down from 2–4 ms in V1).
+- Rewind speed changed from 1.5× to **1.0×**; **L3+R3** hold delay raised to 0.3 s.
 
 ---
 
 ## v0.1.0 — 2026-12-23
-**Statut :** ✅ Testé en jeu
+**Status:** ✅ Tested in-game
 
-### Ajouts
-- Première version jouable : historique de **15 secondes** (positions, rotations, vitesses déduites, santé, passagers, indice de recherche).
-- Déclenchement manette (**L3 + R3**) et clavier (**Page Down**) avec surcouche visuelle (jauge + compteur).
-- Résurrection basique des passants et réparation simple des voitures.
-- Tests unitaires et simulateur hors jeu (`timeline_test`, `vhsim`).
+### Added
+- First playable version: **15-second** history (positions, rotations, derived velocities, health, passengers, wanted level).
+- Controller (**L3 + R3**) and keyboard (**Page Down**) trigger with visual overlay (bar + timer).
+- Basic pedestrian resurrection and simple vehicle repair.
+- Unit tests and offline simulator (`timeline_test`, `vhsim`).
 
-### Problèmes rencontrés & limites connues
-- Trafic sans handle manqué ; pas d'animations (glissement raide) ; pas de particules ni d'explosions ; passants ressuscités parfois enfoncés dans le sol.
+### Known issues & limitations
+- Unhandled traffic missed; no animations (stiff sliding); no particles or explosions; resurrected pedestrians occasionally sank into the ground.
 
 ---
 
 ## Archives
 
-*(Aucune archive pour le moment — la première sera créée dans `docs/changelog/` dès que cette page dépassera 30 versions.)*
+*(No archives yet — the first will be created in `docs/changelog/` once this page exceeds 30 versions.)*

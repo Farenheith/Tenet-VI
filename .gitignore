@@ -21,6 +21,8 @@ out/
 shot-*.png
 RewindLab.txt
 RewindLab-look.txt
+Rewind-effet.txt
+Rewind-trace.txt
 
 # OS / editor noise
 .DS_Store

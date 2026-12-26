@@ -16,6 +16,7 @@
 
 constexpr double kHistorySeconds = 15.0;
 constexpr double kGone = 1.0;  // no state for this long: the entity had left
+constexpr float kFastest = 90.0f;  // m/s, of a vehicle
 
 // One bone: its turn as four 16-bit numbers, its place, and its scale (packed x4096, 4096 = 1.0).
 struct Bone {
@@ -48,7 +49,7 @@ struct WheelState {
 };
 
 constexpr int kDoorCount = 6;
-constexpr int kSwitches = 4;  // what is on or off on a vehicle: see the table in plugin.cpp
+constexpr int kSwitches = 5;  // what is on or off on a vehicle: see the table in plugin.cpp
 
 // Something fixed on something else (cargo on a truck, prop in a ped's hand): on what, bone index, and local offset/rotation.
 struct Mount {
@@ -72,6 +73,7 @@ struct State {
     Vector3 vel;  // worked out by the timeline: the game has no native that reads it
     int health = 0;
     bool jacked = false;  // peds: being dragged out of a car
+    bool cross = false;   // peds: in a quarrel with the player
     bool down = false;  // peds: fallen, the body is limp
     Vector3 lying;      // then, where the game had it, before standUp
     std::shared_ptr<const Pose> pose;  // null when it could not be read
@@ -90,6 +92,7 @@ struct State {
     float door[kDoorCount] = {};                         // vehicles: how far each door is open, 0 to 1
     int switches[kSwitches] = {};                        // vehicles
     tasks::Doing doing;                                  // peds
+    tasks::VehicleDoing vehDoing;                        // vehicles: T0 primary driving mission + T3 temp action / crash brake / swerve
     Mount mount;                                         // objects, first state only: until then it hung on this
 };
 
@@ -198,6 +201,20 @@ inline Shot shotAt(const std::deque<Shot>& shots, double t) {
     return mix(before, *next, static_cast<float>((t - before.t) / (next->t - before.t)));
 }
 
+inline Vector3 turned(const Quat& q, const Vector3& v) {
+    const Quat r = q * Quat{v.x, v.y, v.z, 0} * Quat{-q.x, -q.y, -q.z, q.w};
+    return {r.x, r.y, r.z};
+}
+// Where MIDDLE is on the screen of a camera at POS turned by ROT (right, ahead, up), and the camera that has it there when turned otherwise.
+inline Vector3 framing(const Vector3& pos, const Vector3& rot, const Vector3& middle) {
+    const Quat q = turnOf(rot);
+    return turned({-q.x, -q.y, -q.z, q.w}, {middle.x - pos.x, middle.y - pos.y, middle.z - pos.z});
+}
+inline Vector3 cameraFor(const Vector3& framed, const Vector3& rot, const Vector3& middle) {
+    const Vector3 v = turned(turnOf(rot), framed);
+    return {middle.x - v.x, middle.y - v.y, middle.z - v.z};
+}
+
 // A mark on the ground, and when it came.
 struct GroundMark { float x, y, z; double born; };
 
@@ -294,11 +311,17 @@ inline Pose blend(const Pose& a, const Pose& b, float f) {
     return out;
 }
 
+// Did it get from one place to the other by itself? A fast car goes far between two looks; anything else that far was teleported.
+inline bool moved(const State& older, const State& newer) {
+    const float way = distance(older.pos, newer.pos);
+    return way <= 30.0f || (older.isVehicle && way <= kFastest * static_cast<float>(newer.t - older.t));
+}
+
 // F goes from 0 (OLDER) to 1 (NEWER). Anything that can't be blended comes from OLDER, so a ped is alive again as soon
 // as the rewind passes its death.
 inline State blend(const State& older, const State& newer, float f) {
     State s = older;
-    if (distance(older.pos, newer.pos) > 30.0f) return s;  // a teleport, not a move
+    if (!moved(older, newer)) return s;  // a teleport, not a move
     if (older.pose && newer.pose) s.pose = std::make_shared<Pose>(blend(*older.pose, *newer.pose, f));
     s.pos.x += (newer.pos.x - older.pos.x) * f;
     s.pos.y += (newer.pos.y - older.pos.y) * f;
@@ -392,7 +415,7 @@ public:
         if (!track.empty() && s.t > track.back().t) {
             const State& before = track.back();
             const float dt = static_cast<float>(s.t - before.t);
-            if (distance(before.pos, s.pos) <= 30.0f)
+            if (moved(before, s))
                 s.vel = Vector3{(s.pos.x - before.pos.x) / dt, (s.pos.y - before.pos.y) / dt, (s.pos.z - before.pos.z) / dt};
         }
         const double limit = s.t - kHistorySeconds;
@@ -405,7 +428,9 @@ public:
         const auto next = std::upper_bound(track.begin(), track.end(), t, [](double v, const State& s) { return v < s.t; });
         if (next == track.begin()) return track.front().since ? std::optional<State>(track.front()) : std::nullopt;
         const State& older = *(next - 1);
-        if (next == track.end() || next->t - older.t > kGone) {
+        // A car that drove out of reach is still the same car: it drives back the whole way, or it would jump to where it was last seen.
+        const bool droveOff = next != track.end() && older.isVehicle && !older.rails && moved(older, *next);
+        if (next == track.end() || (next->t - older.t > kGone && !droveOff)) {
             if (t - older.t > kGone) return {};
             return older;
         }
@@ -441,6 +466,29 @@ public:
             while (!it->second.empty() && it->second.back().t > t) it->second.pop_back();
             it = it->second.empty() ? tracks_.erase(it) : std::next(it);
         }
+    }
+
+    // The game took FROM away and TO was made in its place: its past is that one's now.
+    void rename(const Entity& from, const Entity& to) {
+        auto node = tracks_.extract(from);
+        if (node.empty()) return;
+        node.key() = to;
+        tracks_.erase(to);
+        tracks_.insert(std::move(node));
+    }
+
+    // When TRACK was within REACH of the player, whose own track is ME: the first and the last moment. No value: never.
+    static std::optional<std::pair<double, double>> closeTo(const Track& track, const Track& me, float reach) {
+        std::optional<std::pair<double, double>> when;
+        auto mine = me.begin();
+        for (const State& s : track) {
+            while (mine != me.end() && mine->t < s.t) ++mine;
+            if (mine == me.end()) break;
+            if (distance(s.pos, mine->pos) > reach) continue;
+            if (!when) when = {s.t, s.t};
+            when->second = s.t;
+        }
+        return when;
     }
 
     // Forget entities not seen in the last 15 seconds.

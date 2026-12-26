@@ -17,8 +17,11 @@ int main() {
     s = effect::parse("nombre_copies = 900\nfond = vert\n#copie_fin = 000000\nduree = x\necart = nan\n");
     CHECK(s.copies == effect::kMostCopies && s.world == 0x00FF60 && s.to == 0x40FF80 && s.life > 1.5f && s.spacing > 0.4f);
     CHECK(effect::parse("effet = basique").kind == Kind::Basic && effect::parse("style = rgb").rainbow);
-    s = effect::parse("style = rouge\ncopie_fin = 0000FF\nretard = -2");
-    CHECK(s.world == 0xFF2020 && s.to == 0x0000FF && s.late < -1.9f && s.late > -2.1f);
+    s = effect::parse("style = rouge\ncopie_fin = 0000FF");
+    CHECK(s.world == 0xFF2020 && s.to == 0x0000FF);
+    s = effect::parse("effect = basic\nstyle = red\nbackground_strength = 50\ncopies = 4\nspacing = 0.8\nduration = 2.5\ncopy_start = 112233\ncopy_middle = 445566\ncopy_end = 778899\n");
+    CHECK(s.kind == Kind::Basic && s.world == 0xFF2020 && s.worldStrength > 0.49f && s.worldStrength < 0.51f && s.copies == 4 && s.spacing > 0.79f && s.life > 2.49f && s.from == 0x112233 && s.middle == 0x445566 && s.to == 0x778899);
+    CHECK(effect::parse("effect = none").kind == Kind::None);
     puts("effect: ok");
     return 0;
 }

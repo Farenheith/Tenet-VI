@@ -18,6 +18,7 @@
 //   drive           into the nearest car with a free wheel
 //   cars M GAP      two cars side by side M metres ahead of the camera (the previous two go), GAP between them
 //   parts R         every loose object within R metres of the first of them, by model, and the two cars
+//   vanish          every car but the player's goes, as when the game takes them away
 //   door            each test car loses its driver's door; home: the player back to the car park
 //   clean 0|1       deletes every loose piece and wheel of the test cars; 1: takes them over first
 //   hold SECONDS    Page Down held that long: Rewind runs
@@ -436,11 +437,60 @@ void main_() {
             constexpr struct { const char* name; uint32_t key; } kKit[] = {{"frag grenade", 0xC24E18BF}, {"molotov", 0x517AB3F0},
                 {"sticky bomb", 0x25EAE03C}, {"grenade launcher", 0x7115D13A}, {"rocket launcher", 0x1FEF3CBD}};
             for (const auto& w : kKit) {
+                if (a == 1 && w.key != 0x25EAE03C) continue;  // give 1: the sticky bomb alone, in hand
                 const BOOL got = giveWeapon(me, w.key);
                 WEAPON::SET_PED_INFINITE_AMMO(me, FALSE, w.key);
                 const Hash ammoType = WEAPON::GET_PED_AMMO_TYPE_FROM_WEAPON(me, w.key);
                 if (ammoType) WEAPON::SET_PED_AMMO_BY_TYPE(me, ammoType, 20, 0);
                 LOG("give: %s, %s (finite 20)", w.name, got ? "yes" : "NO");
+                if (a == 1) for (int slot = 0; slot < 3; slot++) WEAPON::SET_CURRENT_PED_WEAPON(me, w.key, TRUE, slot, FALSE, FALSE, 0);
+            }
+        } else if (word == "stick") {  // stick N: N real sticky bombs of the player's on the first test car
+            const Vector3 at = ENTITY::GET_ENTITY_COORDS(g_cars[0], TRUE);
+            for (int i = 0; i < std::max(static_cast<int>(a), 1); i++)
+                MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS(Vector3{at.x + 0.3f * i, at.y, at.z + 3}, Vector3{at.x + 0.3f * i, at.y, at.z}, 0, TRUE, 0x25EAE03C, me, TRUE, 30.0f, FALSE);
+            LOG("stick: %d", static_cast<int>(a));
+        } else if (word == "setoff") {  // as the detonator would: one blast on the first test car
+            FIRE::ADD_OWNED_EXPLOSION(me, ENTITY::GET_ENTITY_COORDS(g_cars[0], TRUE), 2, 1.0f, TRUE, FALSE, 0.0f);
+            LOG("setoff");
+        } else if (word == "bombs") {  // what lies about, and how the first test car is
+            Entity found[32];
+            const int n = world::projectiles(ENTITY::GET_ENTITY_COORDS(me, TRUE), 60, found, 32);
+            for (int i = 0; i < n; i++) {
+                const Vector3 p = ENTITY::GET_ENTITY_COORDS(found[i], TRUE);
+                if (ENTITY::IS_ENTITY_VISIBLE(found[i])) LOG("bombs: %llx %.1f %.1f %.1f, by a ped %d, attached %d, on the car %d, visible %d", found[i].b, p.x, p.y, p.z, ENTITY::IS_ENTITY_ATTACHED_TO_ANY_PED(found[i]), ENTITY::IS_ENTITY_ATTACHED(found[i]), ENTITY::GET_ENTITY_ATTACHED_TO(found[i]) == g_cars[0], ENTITY::IS_ENTITY_VISIBLE(found[i]));
+            }
+            for (int i = 0; i < n && a == 9; i++) ENTITY::SET_ENTITY_AS_MISSION_ENTITY(found[i], TRUE, TRUE), ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&found[i]));  // bombs 9: all gone
+            LOG("bombs: %d; car dead %d, engine %.0f, tank %.0f, body %.0f, burns %d", n, ENTITY::IS_ENTITY_DEAD(g_cars[0]), VEHICLE::GET_VEHICLE_ENGINE_HEALTH(g_cars[0]), VEHICLE::GET_VEHICLE_PETROL_TANK_HEALTH(g_cars[0]), VEHICLE::GET_VEHICLE_BODY_HEALTH(g_cars[0]), FIRE::IS_ENTITY_ON_FIRE(g_cars[0]));
+        } else if (word == "explode") {  // the first test car blows up; explode 1: is mended, and nothing else
+            if (a == 1) VEHICLE::SET_VEHICLE_FIXED(g_cars[0]);
+            else FIRE::ADD_EXPLOSION(ENTITY::GET_ENTITY_COORDS(g_cars[0], TRUE), 7, 5.0f, TRUE, FALSE, 0.0f), FIRE::ADD_EXPLOSION(ENTITY::GET_ENTITY_COORDS(g_cars[0], TRUE), 2, 5.0f, TRUE, FALSE, 0.0f);
+            LOG("explode: dead %d", ENTITY::IS_ENTITY_DEAD(g_cars[0]));
+        } else if (word == "part") {  // part K N: N parts of the first test car from the Kth on, taken off and put back
+            const auto all = world::partsOf(g_cars[0]);
+            int off = 0, on = 0;
+            for (size_t i = static_cast<size_t>(a); i < all.size() && i < static_cast<size_t>(a + b); i++) {
+                off += removeVehiclePart(g_cars[0], all[i]) != FALSE;
+                WAIT(0);
+                on += addVehiclePart(g_cars[0], all[i]) != FALSE;
+            }
+            LOG("part: from %.0f, %d off, %d on, of %zu", a, off, on, all.size());
+        } else if (word == "ride") {  // the player at the wheel of the first test car
+            PED::SET_PED_INTO_VEHICLE(me, g_cars[0], -1);
+            LOG("ride");
+        } else if (word == "wheels") {  // the cars close by; wheels 1: mended first, wheels 2: wheels reset first
+            for (const auto& [car, seen] : look()) {
+                if (!seen.vehicle || distance(seen.pos, ENTITY::GET_ENTITY_COORDS(me, TRUE)) > 14) continue;
+                if (a == 1) VEHICLE::SET_VEHICLE_FIXED(car);
+                if (a == 2) VEHICLE::RESET_VEHICLE_WHEELS(car, TRUE);
+                if (a == 3) VEHICLE::RESET_VEHICLE_WHEELS(car, FALSE);
+                if (a == 4) for (int i = 0; i < 6; i++) VEHICLE::SET_VEHICLE_TYRE_FIXED(car, i);
+                std::string line;
+                for (int i = 0; i < 6; i++) line += std::to_string(VEHICLE::IS_VEHICLE_TYRE_BURST(car, i, FALSE)) + "/" + std::to_string(VEHICLE::IS_VEHICLE_TYRE_BURST(car, i, TRUE)) + " ";
+                int whole = 0;
+                const auto parts = world::partsOf(car);
+                for (const auto& p : parts) whole += reinterpret_cast<const uint32_t&>(p) != 0;
+                LOG("wheels: %llx %s parts %zu (%d not empty)%s", car.b, line.c_str(), parts.size(), whole, car == g_cars[0] ? " first test car" : "");
             }
         } else if (word == "train") {
             static Entity found[1024];
@@ -527,6 +577,43 @@ void main_() {
                 const BOOL got = spawnVehicle(0x4892BE1F9E76DE37ull, Vector3{here.x + (dx * a + dy * side) / far_, here.y + (dy * a - dx * side) / far_, here.z}, 90.0f, &g_cars[i]);
                 LOG("cars: %d %s", i, got ? "yes" : "NO");
             }
+        } else if (word == "row") {
+            // the cars around go; the player's, copied as the mod copies cars, from a camera above it: shot-901.png. The first is left as it is made.
+            static Vehicle row[6];
+            static Entity old[1024];
+            const Entity car = PED::GET_VEHICLE_PED_IS_USING(me, FALSE);
+            const Vector3 here = ENTITY::GET_ENTITY_COORDS(me, TRUE);
+            for (int i = std::min(worldGetAll(VH_WORLD_VEHICLES, old, 1024), 1024); i-- > 0;) {
+                const Vector3 p = ENTITY::GET_ENTITY_COORDS(old[i], TRUE);
+                if (old[i] == car || distance(p, here) > 35 || p.z < here.z - 10) continue;
+                ENTITY::SET_ENTITY_AS_MISSION_ENTITY(old[i], TRUE, TRUE), ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&old[i]));
+            }
+            for (int i = 0; i < 6; i++) {
+                spawnVehicle(vh::invoke<uint64_t>(0x6DEF2C9A2589560Cull, car), Vector3{here.x + 3.4f * (i % 3 - 1), here.y + 10 + 7 * (i / 3), here.z}, 0, &row[i]);
+                ENTITY::FREEZE_ENTITY_POSITION(row[i], TRUE);
+                if (i) world::dress(row[i], world::partsOf(car));
+            }
+            CAM::SET_CAM_ACTIVE(CAM::CREATE_CAMERA_WITH_PARAMS(0x019286A9, Vector3{here.x, here.y + 1, here.z + 5}, Vector3{-0.35f, 0, 0}, 60, TRUE, 2), TRUE);
+            CAM::RENDER_SCRIPT_CAMS(TRUE, FALSE, 0, TRUE, FALSE, 0);
+            WAIT(3000);
+            captureScreen("shot-901.png", TRUE);
+            WAIT(500);
+            CAM::RENDER_SCRIPT_CAMS(FALSE, FALSE, 0, TRUE, FALSE, 0);
+            for (Vehicle& v : row) ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&v));
+            LOG("row: done");
+        } else if (word == "vanish") {
+            static Entity found[1024];
+            int gone = 0;
+            for (int i = std::min(worldGetAll(VH_WORLD_VEHICLES, found, 1024), 1024); i-- > 0;) {
+                Entity e = found[i];
+                if (e == PED::GET_VEHICLE_PED_IS_USING(me, FALSE) || ENTITY::IS_ENTITY_A_MISSION_ENTITY(e)) continue;
+                Entity driver = VEHICLE::GET_PED_IN_VEHICLE_SEAT(e, -1);
+                ENTITY::SET_ENTITY_AS_MISSION_ENTITY(e, TRUE, TRUE);
+                ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&e));
+                if (driver.valid()) ENTITY::SET_ENTITY_AS_MISSION_ENTITY(driver, TRUE, TRUE), ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&driver));
+                gone++;
+            }
+            LOG("vanish: %d", gone);
         } else if (word == "door") {
             for (const Vehicle& c : g_cars) if (c.valid() && ENTITY::DOES_ENTITY_EXIST(c)) VEHICLE::SET_VEHICLE_DOOR_BROKEN(c, 0, FALSE);
         } else if (word == "home") {

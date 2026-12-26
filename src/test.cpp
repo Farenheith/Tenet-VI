@@ -52,6 +52,27 @@ int main() {
     away.add(a, state(0, 0, 0)), away.add(a, state(8, 20, 0));
     check("out of range for a while: not dragged across", !away.at(a, 4) && near(away.at(a, 0.5)->pos.x, 0));
 
+    Timeline road;
+    State near0 = car(1000), far8 = car(1000);
+    near0.t = 0, far8.t = 8, far8.pos.x = 320;
+    road.add(a, near0), road.add(a, far8);
+    check("a car that drove out of reach drives back the whole way", road.at(a, 4) && near(road.at(a, 4)->pos.x, 160) && near(road.at(a, 0.5)->pos.x, 20));
+    State put = car(1000);
+    put.t = 9, put.pos.x = 5000;
+    road.add(a, put);
+    check("a car put elsewhere is not dragged across", near(road.at(a, 8.5)->pos.x, 320));
+
+    Timeline street;
+    for (int i = 0; i <= 10; i++) {  // the player drives off at 40 m/s, a car stands 100 m down the road
+        street.add(b, state(i, i * 40.0f, 0));
+        street.add(c, state(i, 100, 0));
+    }
+    const auto close = Timeline::closeTo(street.tracks().at(c), street.tracks().at(b), 50);
+    check("a car on the player's road: when it was close", close && near(static_cast<float>(close->first), 2) && near(static_cast<float>(close->second), 3));
+    check("and one that never was", !Timeline::closeTo(street.tracks().at(c), street.tracks().at(b), 10));
+    street.rename(c, a);
+    check("made again, a car keeps its past", !street.last(c) && street.last(a) && near(street.at(a, 5)->pos.x, 100));
+
     Timeline bin;
     State still = state(9, 1, 0);
     still.since = true;
@@ -218,6 +239,12 @@ int main() {
     const Shot half = shotAt(shots, 1.5);
     check("the view of then, between two frames, turning the short way", std::fabs(half.pos.x - 1) < 1e-4f && std::fabs(half.fov - 55) < 1e-3f && std::fabs(half.rot.z) > 3.1f);
     check("a camera cut is not travelled through", shotAt(shots, 2.9).pos.x == 2 && shotAt(shots, 0).pos.x == 0 && shotAt(shots, 9).pos.x == 90);
+
+    const Vector3 eye{3, -4, 2}, look{-0.2f, 0, 0.7f}, car{1, 2, 0.5f}, framed = framing(eye, look, car);
+    const Vector3 same = cameraFor(framed, look, car), round = cameraFor(framed, {0.1f, 0, 2.9f}, car);
+    check("a camera left alone stays where it was", distance(same, eye) < 1e-4f);
+    check("turned, it goes round at the same distance with the car in the same place of the screen",
+          std::fabs(distance(round, car) - distance(eye, car)) < 1e-4f && distance(framing(round, {0.1f, 0, 2.9f}, car), framed) < 1e-4f);
 
     std::vector<Seen> seen;
     for (double t = 1; t < 2; t += 0.05) see(seen, 7, t);

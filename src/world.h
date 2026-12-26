@@ -1,5 +1,6 @@
 // The peds and vehicles around a place, traffic included, straight from the game's pools.
 #pragma once
+#include <vector>
 #include "timeline.h"
 #include "types.h"
 
@@ -56,9 +57,22 @@ int bullets(const Vector3& here, float radius, BulletSeg* out, int cap);
 
 // The speed of a train (each carriage has its own), metres a second along its track; null for anything else.
 float* railSpeed(const Entity& e);
+// The game shows a grey, dotted stand-in for a car it has just made, and swaps it for the car over a second of its own clock, ten
+// times longer in a rewind. ON: swapped at once.
+void swapStandInsAtOnce(bool on);
 
 // Is its engine on? FALSE for anything without one.
 bool engineOn(const Entity& e);
+// Its headlights. KEEP: the game's own day-and-night rule leaves them alone until this is called again without.
+bool lightsOn(const Entity& e);
+// False for a car just made: the game gives it its lights a moment later, and never does once its parts have changed.
+bool hasLights(const Entity& e);
+// The parts a car wears, its body first.
+std::vector<uint32_t> partsOf(const Entity& car);
+// Gives a car just made these parts, but for the body: the one of a taxi or a police car is not drawn on a car made plain, only its
+// wheels would show. Waits a few frames: on a script fiber only, and the car may be gone after.
+void dress(const Entity& made, const std::vector<uint32_t>& parts);
+void setLights(const Entity& e, bool on, bool keep);
 // Petrol left in all its tanks together, -1 without any.
 float fuel(const Entity& e);
 // The game refuses to start an engine it holds for dead (it only looks again later), without petrol, or on a vehicle with a
