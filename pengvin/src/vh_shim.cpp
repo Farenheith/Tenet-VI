@@ -520,7 +520,6 @@ void drawText(const char* utf8, float x, float y, float size, uint32_t rgba, int
 
 namespace {
 std::atomic<bool> g_world_warned {false};
-std::atomic<bool> g_spawn_warned {false};
 std::atomic<bool> g_field_warned {false};
 }  // namespace
 
@@ -533,25 +532,271 @@ int worldGetAll(int /*kind*/, Entity* /*out*/, int /*cap*/) {
 
 BOOL poolCapacity(int /*kind*/, int* /*used*/, int* /*max*/) { return FALSE; }
 
-BOOL spawnObject(uint64_t /*modelKey*/, Vector3 /*pos*/, Object* /*out*/) {
-    if (!g_spawn_warned.exchange(true))
-        pv::log("spawning is not available on the PengVIn port yet; reborn cars, peds and "
-                "ghosts are left out");
-    return FALSE;
+// ---- spawn: create and wait ---------------------------------------------------------------------
+//
+// ViceHook's spawn* create the entity asynchronously and wait a few frames for it (SDK: "only
+// from a script fiber, as it calls scriptWait"; FALSE when the game refused it or the build is
+// unknown). The port follows the same recipe, read off ViceHook's binary (spawnVehicle/spawnPed/
+// spawnObject, tokenFor, finishTask) and pandamart's shopcruise.rs, which does the identical
+// dance in readable Rust:
+//
+//   1. the script type token — the Task<T> type of the result — is found by walking this
+//      thread's script frames to the innermost non-engine frame's program (version 111 at
+//      +0x18) and scanning its type table (count at prog+0x144, 24-byte entries at
+//      *[prog+0x148], type hashes at record+0x10);
+//   2. the game's VI_CREATE_*_ASYNC native is invoked with the very cells ViceHook passes — the
+//      last cell is the token — and returns a task handle, 0 when the game refused;
+//   3. the task is pinned to the script thread (title+0x381a110; holder[0] low word says yes),
+//      polled for a status byte at +0x12 — 5 done, 6 or 7 refused — the entity pair read at
+//      +0x28/+0x30, verified with DOES_ENTITY_EXIST, then unpinned (title+0x205d410);
+//   4. up to 300 polls of one fiber yield each (~5 s), then the spawn gives up and Tenet asks
+//      again on a later pass.
+//
+// Cell layouts are ViceHook's own: vehicle 14 cells with the constants 0xffffffff00000000,
+// 0x10100 and -1.0; ped 14 cells carrying the 0xff0f0403/1 pair; object 11 cells without a
+// heading. Positions pack as pandamart's place() does: x|y<<32 in one cell, z in the next.
+// The RVAs gate on the build like every other RVA here — a wrong build fails the task poll and
+// degrades to FALSE, never to a crash.
+
+namespace {
+
+constexpr uint64_t kCreateVehicle = 0xE964952958DEF7B3ull;  // VEHICLE::_CREATE_VEHICLE_FROM_SETUP_ASYNC
+constexpr uint64_t kCreatePed = 0x84FAC91ED5FE7B56ull;      // VI_CREATE_PED_ASYNC
+constexpr uint64_t kCreateObject = 0xB5D931480F975EE7ull;   // VI_CREATE_OBJECT_ASYNC
+constexpr uint64_t kDoesEntityExist = 0xD1F0E9882BD42914ull;
+constexpr uint64_t kTaskTypeVehicle = 0xB160382E3F59FF92ull;  // the script's Task<Vehicle> type
+constexpr uint64_t kTaskTypePed = 0x50C400F33D4A0D55ull;
+constexpr uint64_t kTaskTypeObject = 0x5A67CA801EB43EC7ull;
+constexpr uintptr_t kTaskPinRva = 0x381a110;
+constexpr uintptr_t kTaskUnpinRva = 0x205d410;
+constexpr int kSpawnPolls = 300;
+
+std::atomic<bool> g_token_warned {false};
+std::atomic<bool> g_pin_warned {false};
+std::atomic<bool> g_refused_warned {false};
+std::atomic<bool> g_timeout_warned {false};
+std::atomic<bool> g_offfiber_warned {false};
+
+uint64_t f32bits(float v) {
+    uint32_t u = 0;
+    memcpy(&u, &v, 4);
+    return u;
 }
 
-BOOL spawnVehicle(uint64_t /*modelKey*/, Vector3 /*pos*/, float /*heading*/, Vehicle* /*out*/) {
-    if (!g_spawn_warned.exchange(true))
-        pv::log("spawning is not available on the PengVIn port yet; reborn cars, peds and "
-                "ghosts are left out");
-    return FALSE;
+bool rd_mem(const pengvin_host_api_t* h, uintptr_t addr, void* out, size_t len) {
+    return h && h->memory.read && addr != 0 && h->memory.read(addr, static_cast<uint8_t*>(out), len);
 }
 
-BOOL spawnPed(uint64_t /*modelKey*/, Vector3 /*pos*/, float /*heading*/, Ped* /*out*/) {
-    if (!g_spawn_warned.exchange(true))
-        pv::log("spawning is not available on the PengVIn port yet; reborn cars, peds and "
-                "ghosts are left out");
-    return FALSE;
+uint64_t rd64(const pengvin_host_api_t* h, uintptr_t addr) {
+    uint64_t v = 0;
+    return rd_mem(h, addr, &v, 8) ? v : 0;
+}
+
+// The script type token for a type hash: ViceHook's tokenFor by way of pandamart's
+// program()/types(). Frames are 56 bytes: +0x08 the program, +0x18 locals (0 on engine
+// frames); the thread's frame base/current at script thread +0x40/+0x48.
+uint32_t task_token(const pengvin_host_api_t* h, uint64_t type_hash) {
+    if (!h || !h->memory.title_tls_block)
+        return 0;
+    const uintptr_t block = h->memory.title_tls_block();
+    const uintptr_t thread = block ? rd64(h, block + 0x1478) : 0;  // the calling thread's script thread
+    if (!thread)
+        return 0;
+    uint8_t head[0x60] = {0};
+    if (!rd_mem(h, thread, head, sizeof head))
+        return 0;
+    uintptr_t base = 0, cur = 0;
+    memcpy(&base, head + 0x40, 8);
+    memcpy(&cur, head + 0x48, 8);
+    for (int i = 0; i < 64 && cur != 0 && cur >= base; i++) {
+        uint8_t fr[0x20] = {0};
+        if (!rd_mem(h, cur, fr, sizeof fr))
+            return 0;
+        uint64_t locals = 0, prog = 0;
+        memcpy(&locals, fr + 0x18, 8);
+        memcpy(&prog, fr + 0x08, 8);
+        if (!locals) {
+            cur -= 56;  // an engine frame: keep walking down
+            continue;
+        }
+        uint16_t version = 0;
+        if (!rd_mem(h, prog + 0x18, &version, 2) || version != 111)
+            return 0;  // pandamart gives up at the first non-engine frame's program
+        uint32_t count = 0;
+        {
+            uint32_t c = 0;
+            if (!rd_mem(h, prog + 0x144, &c, 4))
+                return 0;
+            count = c > 256 ? 256u : c;
+        }
+        const uintptr_t tab = rd64(h, prog + 0x148);
+        if (!count || !tab)
+            return 0;
+        std::vector<uint8_t> entries(static_cast<size_t>(count) * 24);
+        if (!rd_mem(h, tab, entries.data(), entries.size()))
+            return 0;
+        for (uint32_t e = 0; e < count; e++) {
+            const uint8_t* const ent = entries.data() + static_cast<size_t>(e) * 24;
+            uint64_t m = 0;
+            uint32_t first = 0, end = 0;
+            memcpy(&m, ent, 8);
+            memcpy(&first, ent + 16, 4);
+            memcpy(&end, ent + 20, 4);
+            if (end <= first || end - first > 20000)
+                continue;
+            const uintptr_t recs = rd64(h, m + 0x30);
+            if (!recs)
+                continue;
+            std::vector<uint8_t> all(static_cast<size_t>(end - first) * 0x88);
+            if (!rd_mem(h, recs, all.data(), all.size()))
+                continue;
+            for (uint32_t k = 0; k < end - first; k++) {
+                uint64_t hash = 0;
+                memcpy(&hash, all.data() + static_cast<size_t>(k) * 0x88 + 0x10, 8);
+                if (hash == type_hash)
+                    return first + k;
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+
+// One create-and-wait cycle: token, async create, pin, poll, verify, unpin.
+bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells, size_t argc,
+                       Entity* out) {
+    const pengvin_host_api_t* h = pv::host();
+    if (!h || !out || !h->natives.invoke || !h->memory.read || !h->memory.call_win64)
+        return false;
+    const uint32_t token = task_token(h, type_hash);
+    if (!token) {
+        if (!g_token_warned.exchange(true))
+            pv::log("spawn: no version-111 script frame on this thread, so the Task type token "
+                    "was not found; reborn entities stay out this session");
+        return false;
+    }
+    cells[argc - 1] = token;
+    uintptr_t low = 0, high = 0;
+    pv::fiber_stack(&low, &high);
+    // A title __chkstk on the fiber's stack must probe the fiber's bounds, not the thread's.
+    const PvTebScope teb(low, high);
+    // PengVIn recovers faults of its own calls; a guard here would longjmp out of one.
+    const PvUnguarded ung;
+    uint64_t results[2] = {0, 0};
+    if (!h->natives.invoke(create_hash, cells, argc, results, 2) || !results[0]) {
+        if (!g_refused_warned.exchange(true))
+            pv::log("spawn: the game refused the create (a pool is full or the model is not "
+                    "loaded); Tenet asks again on a later pass");
+        return false;
+    }
+    const uint64_t task = results[0];
+    const bool on_own_fiber = low != 0;  // fiber_stack zeroed both bounds outside one
+    uint64_t holder[4] = {0, 0, 0, 0};
+    const uint64_t pin_args[2] = {reinterpret_cast<uint64_t>(holder), task};
+    uint64_t pin_rax = 0;
+    uint32_t pin_sig = 0;
+    h->memory.call_win64(h->title_base + kTaskPinRva, pin_args, 2, &pin_rax, &pin_sig);
+    if ((holder[0] & 0xffffffffu) == 0) {
+        if (!g_pin_warned.exchange(true))
+            pv::log("spawn: the task could not be pinned to the script thread; reborn entities "
+                    "stay out this session");
+        return false;
+    }
+    for (int i = 0; i < kSpawnPolls; i++) {
+        uint8_t block[0x40] = {0};
+        if (rd_mem(h, task, block, sizeof block)) {
+            const uint8_t status = block[0x12];
+            if (status == 5 || status == 6 || status == 7) {
+                uint64_t a = 0, b = 0;
+                memcpy(&a, block + 0x28, 8);
+                memcpy(&b, block + 0x30, 8);
+                uint64_t unpin_rax = 0;
+                uint32_t unpin_sig = 0;
+                const uint64_t unpin_args[2] = {reinterpret_cast<uint64_t>(holder), 0};
+                h->memory.call_win64(h->title_base + kTaskUnpinRva, unpin_args, 2, &unpin_rax,
+                                     &unpin_sig);
+                uint64_t exist_args[2] = {a, b};
+                uint64_t exist_res[1] = {0};
+                const bool alive = (a | b) != 0 && h->natives.invoke(kDoesEntityExist, exist_args,
+                                                                     2, exist_res, 1) &&
+                                   (exist_res[0] & 0xff) != 0;
+                if (alive) {
+                    out->a = a;
+                    out->b = b;
+                    return true;
+                }
+                if (!g_refused_warned.exchange(true))
+                    pv::logf("spawn: the task finished without an entity (status %u); Tenet asks "
+                             "again on a later pass",
+                             status);
+                return false;
+            }
+        }
+        // Let frames pass while the task runs. A script's usual home is this port's own
+        // scheduler, whose yield is scriptWait's primitive (the host's fibers.wait only
+        // covers host fibers — a spawn from makeCars would spin without yielding).
+        bool yielded = false;
+        if (on_own_fiber) {
+            pv::fiber_wait(16);
+            yielded = true;
+        } else if (h->fibers.wait) {
+            yielded = h->fibers.wait(h->fibers.ctx, 16);
+        }
+        if (!yielded && !g_offfiber_warned.exchange(true))
+            pv::log("spawn: polled with no fiber to yield; the task may not complete");
+    }
+    uint64_t unpin_rax = 0;
+    uint32_t unpin_sig = 0;
+    const uint64_t unpin_args[2] = {reinterpret_cast<uint64_t>(holder), 0};
+    h->memory.call_win64(h->title_base + kTaskUnpinRva, unpin_args, 2, &unpin_rax, &unpin_sig);
+    if (!g_timeout_warned.exchange(true))
+        pv::log("spawn: the task did not finish within ~5 s; Tenet asks again on a later pass");
+    return false;
+}
+
+}  // namespace
+
+BOOL spawnObject(uint64_t modelKey, Vector3 pos, Object* out) {
+    if (!out)
+        return FALSE;
+    uint64_t cells[11] = {
+        modelKey,
+        f32bits(pos.x) | (f32bits(pos.y) << 32),
+        f32bits(pos.z),
+        0, 1, 0, 0, 0, 0, 0,
+        0,  // the type token, filled in by spawn_create_wait
+    };
+    return spawn_create_wait(kCreateObject, kTaskTypeObject, cells, 11, out) ? TRUE : FALSE;
+}
+
+BOOL spawnVehicle(uint64_t modelKey, Vector3 pos, float heading, Vehicle* out) {
+    if (!out)
+        return FALSE;
+    uint64_t cells[14] = {
+        modelKey, 0, 0, 0xffffffff00000000ull,
+        f32bits(pos.x) | (f32bits(pos.y) << 32),
+        f32bits(pos.z),
+        f32bits(heading),
+        0x10100ull, 0, 0, 0xbf80000000000000ull, 0, 0,
+        0,  // the type token, filled in by spawn_create_wait
+    };
+    return spawn_create_wait(kCreateVehicle, kTaskTypeVehicle, cells, 14, out) ? TRUE : FALSE;
+}
+
+BOOL spawnPed(uint64_t modelKey, Vector3 pos, float heading, Ped* out) {
+    if (!out)
+        return FALSE;
+    uint64_t cells[14] = {
+        modelKey,
+        f32bits(pos.x) | (f32bits(pos.y) << 32),
+        f32bits(pos.z),
+        f32bits(heading),
+        1, 0, 1, 0, 0,
+        0x00000000ff0f0403ull, 1,
+        0, 0,
+        0,  // the type token, filled in by spawn_create_wait
+    };
+    return spawn_create_wait(kCreatePed, kTaskTypePed, cells, 14, out) ? TRUE : FALSE;
 }
 
 BOOL gameFieldGet(Entity /*e*/, const char* /*name*/, double* /*value*/) {

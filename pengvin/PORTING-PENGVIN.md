@@ -69,7 +69,7 @@ no RIP novo.
 |---|---|
 | Você, pessoas e veículos: lugares, velocidades, animações, roupas, rodas | ✅ animações/roupas verificadas em jogo com todos os mods ligados (poses + clothes); ⚠️ rodas: hook `0x4E2A0D0` recusado (code 2, patcheado por outro mod) |
 | Mortes, quedas, ferimentos, veículos danificados | ✅ |
-| Trânsito que o jogo removeu: refeito | ⚠️ **não** — `spawnVehicle`/`spawnPed`/`spawnObject` precisam do create-and-wait interno do ViceHook; o port responde FALSE e o Tenet deixa a re-nascença de fora (loga uma vez). Fase 2. |
+| Trânsito que o jogo removeu: refeito | ✅ **fase 2a** — create-and-wait implementado: token de tipo do script (Task<T>, walk de frames → programa v111 → type table) → `VI_CREATE_*_ASYNC` com as células exatas do ViceHook (disasm) / pandamart → pin da task à script thread (`title+0x381a110`) → poll do status (`+0x12`: 5/6/7 terminal) → entity (`+0x28`/`+0x30`) → `DOES_ENTITY_EXIST` → unpin (`title+0x205d410`); ~300 polls de 16 ms. Toda falha degrada p/ FALSE com uma linha de log da razão (token não achado / recusa / pin / timeout / fora de fibra). Aguardando teste em jogo. |
 | Explosões, fogo, fumaça, marcas no chão | ⚠️ hooks recusados por mecanismo (code 3 — ver abaixo); marcas/objetos via timeline ✅ |
 | Grenades, sticky bombs, foguetes, balas e munição | ✅ (hook de balas do world.cpp + trails na overlay) |
 | Objetos quebrados ou movidos | ✅ (hooks de pose/jobs) |
