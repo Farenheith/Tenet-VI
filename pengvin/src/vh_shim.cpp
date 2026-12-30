@@ -34,6 +34,13 @@
 
 static float to_unit(float v) { return v < -1.f ? -1.f : v > 1.f ? 1.f : v; }
 
+// The three port hooks world.cpp exposes for the entry-hook adapters in pv below.
+namespace world {
+void portAskForPieces(uint8_t* entry);
+void portNoteBadSound();
+bool portSwapAtOnce();
+}
+
 namespace pv {
 
 // ---- lifecycle ---------------------------------------------------------------------------------
@@ -309,6 +316,7 @@ struct HookRec {
     uintptr_t target = 0;
     uintptr_t trampoline = 0;
     uint64_t handle = 0;
+    bool entry_hook = false;
 };
 std::mutex g_hooks_lock;
 std::vector<HookRec> g_hooks;
@@ -328,6 +336,79 @@ const char* hook_reason(uint32_t code) {
         default: return "unknown";
     }
 }
+
+// ---- entry-hook adapters ----------------------------------------------------------------------------
+//
+// Three of Tenet's hooks are pure wrappers: they always call the original and add a recording
+// or an argument fix-up around it, so an entry hook says the same thing — before and after see
+// (and may change) the registers, and the function runs either way. The hooks that skip the
+// original while rewinding (smoke spawn, explosion update, fire check) need a real detour and
+// stay off until the engine can move their prologues; the optional pose-job and post-pass
+// wrappers stay off too — their recording is tied to poses' internal state, for little over
+// the working pose pass.
+
+// timeline.h's isDirection: three finite numbers that point somewhere real.
+bool port_is_direction(const float* v) {
+    return v && std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]) &&
+           v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > 1e-6f;
+}
+
+// kSpeakers (world.cpp's onSpeakers): a direction that is not one gets a safe one.
+extern "C" void entry_speakers(uintptr_t /*user*/, pengvin_regs_t* regs) {
+    const float* const from = reinterpret_cast<const float*>(regs->rdx);
+    if (!port_is_direction(from)) {
+        world::portNoteBadSound();
+        alignas(16) static const float ahead[4] = {0, 1, 0, 0};
+        regs->rdx = reinterpret_cast<uint64_t>(ahead);
+    }
+}
+
+// kStandInFade (onStandInFade): cars made again fade in whole while the swap is at once.
+extern "C" void entry_stand_in_fade(uintptr_t /*user*/, pengvin_regs_t* regs) {
+    if (world::portSwapAtOnce()) {
+        float* const fade = reinterpret_cast<float*>(regs->rdx);
+        if (fade)
+            fade[1] = 1.0f;
+    }
+}
+
+// kPieceUpdate (onPieceUpdate): after the original says a piece is alive, ask for it. A stack,
+// not one slot: the game may update pieces within a piece update.
+thread_local std::vector<uint8_t*> t_piece_entries;
+extern "C" void entry_piece_before(uintptr_t /*user*/, pengvin_regs_t* regs) {
+    t_piece_entries.push_back(reinterpret_cast<uint8_t*>(regs->rcx));
+}
+extern "C" void entry_piece_after(uintptr_t /*user*/, pengvin_regs_t* regs) {
+    if (t_piece_entries.empty())
+        return;
+    uint8_t* const entry = t_piece_entries.back();
+    t_piece_entries.pop_back();
+    if (entry && (regs->rax & 1))
+        world::portAskForPieces(entry);
+}
+
+// Each spec's prefix ends where an instruction does — stage_entry wants whole instructions,
+// and Tenet's 12-byte signatures run past the boundary (that is exactly why the detour engine
+// calls these targets unsupported).
+struct EntrySpec {
+    uintptr_t rva;
+    const uint8_t* expected;
+    size_t expected_len;
+    pengvin_hook_callback_fn before;
+    pengvin_hook_callback_fn after;
+};
+
+const uint8_t kSpeakersPrefix[] = {0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x20, 0x01, 0x00, 0x00};
+const uint8_t kPieceUpdatePrefix[] = {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38};
+const uint8_t kStandInFadePrefix[] = {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x68};
+
+const EntrySpec kEntrySpecs[] = {
+    {0x1B330, kSpeakersPrefix, sizeof kSpeakersPrefix, entry_speakers, nullptr},
+    {0x50225D0, kPieceUpdatePrefix, sizeof kPieceUpdatePrefix, entry_piece_before, entry_piece_after},
+    {0xA9A070, kStandInFadePrefix, sizeof kStandInFadePrefix, entry_stand_in_fade, nullptr},
+};
+
+uint64_t g_entry_gate = 1;  // stage_entry's gate: at 0 the callbacks are not called
 
 }  // namespace
 
@@ -354,6 +435,30 @@ int hook_install(void* target, void* detour, void** original, const void* expect
     const PvUnguarded ung;
     const uint32_t answer = h->detours.install(h->detours.ctx, &desc, &handle);
     if (answer != PENGVIN_HOOK_OK || !trampoline) {
+        // A target the engine cannot move may still take an entry hook when Tenet's detour is
+        // a pure wrapper (always calls the original): the adapters above say the same thing.
+        if (answer == PENGVIN_HOOK_UNSUPPORTED && h->hooks.stage_entry) {
+            const uintptr_t rva = reinterpret_cast<uintptr_t>(target) - h->title_base;
+            for (const EntrySpec& spec : kEntrySpecs) {
+                if (spec.rva != rva)
+                    continue;
+                const bool staged = h->hooks.stage_entry(
+                    h->hooks.ctx, reinterpret_cast<uintptr_t>(target), spec.expected,
+                    spec.expected_len, spec.before, spec.after, 0, &g_entry_gate);
+                if (!staged) {
+                    logf("hook refused at game+0x%llX: the entry hook was refused too (code %u); the feature self-disables",
+                         static_cast<unsigned long long>(rva), answer);
+                    return -1;
+                }
+                logf("hook game+0x%llX runs as an entry hook (the detour engine cannot move its first instructions)",
+                     static_cast<unsigned long long>(rva));
+                std::lock_guard<std::mutex> lock(g_hooks_lock);
+                g_hooks.push_back(HookRec {reinterpret_cast<uintptr_t>(target), 0, 0, true});
+                if (original)
+                    *original = nullptr;  // the wrapper detour stays unused; nothing calls it
+                return g_next_hook_id++;
+            }
+        }
         logf("hook refused at game+0x%llX: %s (code %u); the feature self-disables",
              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(target) - h->title_base),
              hook_reason(answer), answer);
@@ -376,6 +481,11 @@ bool hook_remove(int id) {
     const size_t index = static_cast<size_t>(id - 1);
     if (index >= g_hooks.size())
         return false;
+    if (g_hooks[index].entry_hook) {
+        // The host cannot unstage an entry hook; it lives as long as the title does.
+        g_hooks.erase(g_hooks.begin() + static_cast<long>(index));
+        return true;
+    }
     const uint32_t answer = h->detours.remove(h->detours.ctx, g_hooks[index].handle);
     if (answer == PENGVIN_HOOK_OK)
         g_hooks.erase(g_hooks.begin() + static_cast<long>(index));

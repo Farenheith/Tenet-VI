@@ -898,6 +898,12 @@ PV_WIN64 bool onStandInFade(void* instances, float* fade) {
 
 void swapStandInsAtOnce(bool on) { g_swapAtOnce = on; }
 
+// The PengVIn port reaches these from entry-hook adapters (stage_entry) where the detour
+// engine cannot move the target's first instructions; one line each, no behaviour change.
+void portAskForPieces(uint8_t* entry) { askForPieces(entry); }
+void portNoteBadSound() { g_badSounds++; }
+bool portSwapAtOnce() { return g_swapAtOnce.load(std::memory_order_relaxed); }
+
 bool install(HMODULE module) {
     size_t size = 0;
     if (getGameVersion() != 1794606036) return false;
