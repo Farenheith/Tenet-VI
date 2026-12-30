@@ -773,11 +773,31 @@ uint32_t task_token(const pengvin_host_api_t* h, uint64_t type_hash) {
 }
 
 // One create-and-wait cycle: token, async create, pin, poll, verify, unpin.
+//
+// DORMANT (g_spawn_live = false): the first in-game success of this path crashed the title.
+// The fault (both sessions, same instruction): a small title routine walks pages down from
+// gs:0x10 - 0x1000 — the TEB StackLimit — and while a fiber turn publishes the fiber's bounds
+// there (PvTebScope), that walk lands on the fiber's PROT_NONE guard page (fault address =
+// StackLimit - 0x1000, page-aligned, in both crashes). The trigger was the first spawn that
+// actually completed: the task machinery ran with the fiber's TEB live. The 17:54 build never
+// completed a task (no yield, timeout) and never crashed. Re-landing needs the completion side
+// (unpin, and whatever the task machinery touches) moved off the fiber's TEB — a deferred
+// unpin from the tick callback — plus a per-stage trace on the first spawn so the next crash,
+// if any, names its stage. Until then the spawn answers FALSE and Tenet degrades on its own.
+bool g_spawn_live = false;
+
 bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells, size_t argc,
                        Entity* out) {
     const pengvin_host_api_t* h = pv::host();
     if (!h || !out || !h->natives.invoke || !h->memory.read || !h->memory.call_win64)
         return false;
+    if (!g_spawn_live) {
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true))
+            pv::log("spawning is dormant on the PengVIn port (its wait path crashed the title "
+                    "once; the fix lands separately); reborn cars, peds and ghosts stay out");
+        return false;
+    }
     const uint32_t token = task_token(h, type_hash);
     if (!token) {
         if (!g_token_warned.exchange(true))
