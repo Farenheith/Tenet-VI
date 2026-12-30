@@ -34,12 +34,12 @@ static_assert(sizeof(Slot) == 0x14);
 template <class F>
 F* at(size_t rva) { return reinterpret_cast<F*>(g_game + rva); }
 
-uintptr_t pedOf(Ped ped) { return at<uintptr_t(const Entity*)>(kPedOf)(&ped); }
+uintptr_t pedOf(Ped ped) { return at<PV_WIN64 uintptr_t(const Entity*)>(kPedOf)(&ped); }
 
 // The game may be building the look on another thread: a fault is "not now".
 int readPieces(uintptr_t ped, Piece* out) {
-    __try {
-        const uintptr_t look = at<uintptr_t(uint32_t)>(kLookOf)(*reinterpret_cast<uint32_t*>(ped + 0x9C));
+    PV_TRY {
+        const uintptr_t look = at<PV_WIN64 uintptr_t(uint32_t)>(kLookOf)(*reinterpret_cast<uint32_t*>(ped + 0x9C));
         if (!look) return 0;
         const uint32_t count = *reinterpret_cast<uint32_t*>(look + 0x160);
         if (count > kMostPieces) return 0;
@@ -57,7 +57,7 @@ int readPieces(uintptr_t ped, Piece* out) {
                 }
         }
         return static_cast<int>(count);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
@@ -72,7 +72,7 @@ Key keyOf(Ped ped, const Piece& p) {
     if (p.key[11] == 0xFF) return k;
     // Not in the game's record: the one it makes for this item on this body.
     const uint32_t body = *reinterpret_cast<uint32_t*>(*reinterpret_cast<uintptr_t*>(pedOf(ped) + 0x20) + 0x264);
-    at<uint8_t*(uint8_t*, uint32_t, uint32_t, uint32_t)>(kKeyOf)(k.b, p.item, body != 0 && body != 0xF6A70676u, 0);
+    at<PV_WIN64 uint8_t*(uint8_t*, uint32_t, uint32_t, uint32_t)>(kKeyOf)(k.b, p.item, body != 0 && body != 0xF6A70676u, 0);
     k.b[10] = 0x0F;  // near and far
     return k;
 }
@@ -81,7 +81,7 @@ void ask(const Key& k) {
     alignas(16) uint8_t out[16] = {};
     alignas(16) float pos[4] = {};
     const Call none[2] = {};
-    at<void*(uint8_t*, const uint8_t*, uint32_t, const float*, const Call*, const Call*)>(kLoad)(out, k.b, 0, pos, &none[0], &none[1]);
+    at<PV_WIN64 void*(uint8_t*, const uint8_t*, uint32_t, const float*, const Call*, const Call*)>(kLoad)(out, k.b, 0, pos, &none[0], &none[1]);
 }
 
 uint32_t slotOf(uintptr_t ped) {
@@ -94,7 +94,7 @@ uint32_t slotOf(uintptr_t ped) {
 bool make(uintptr_t ped, uint32_t look) {
     const Slot slot{slotOf(ped), look, 0, {0, 0}};
     const Call made{&slot, g_game + kMade, g_game + kCopyMade, g_game + kNothing}, failed{&look, g_game + kFailed, g_game + kCopyFailed, g_game + kNothing};
-    return at<uint8_t(uint32_t, uint8_t, const Call*, const Call*)>(kMake)(look, 1, &made, &failed) != 0;
+    return at<PV_WIN64 uint8_t(uint32_t, uint8_t, const Call*, const Call*)>(kMake)(look, 1, &made, &failed) != 0;
 }
 
 struct alignas(16) Thing {  // of the inventory
@@ -231,7 +231,7 @@ bool goTo(Ped player, const Look& then, double t) {
     for (const Piece& p : then.pieces) {
         if (in(now, p)) continue;
         on.push_back(keyOf(player, p));
-        if (at<uint8_t(const uint8_t*)>(kLoaded)(on.back().b)) continue;
+        if (at<PV_WIN64 uint8_t(const uint8_t*)>(kLoaded)(on.back().b)) continue;
         ready = false;
         if (again) ask(on.back());
     }
@@ -266,11 +266,11 @@ bool wear(Ped player, const Owned& piece) {
     const uintptr_t ped = pedOf(player);
     uint32_t look = 0xFFFFFFFFu;
     uint8_t created = 0;
-    at<uintptr_t(uint32_t*, uint8_t*, uint8_t)>(kNewLook)(&look, &created, 2);
-    if ((look & 0xFFFF) == 0xFFFF || !at<uint8_t(uintptr_t, uint32_t)>(kTie)(ped, look)) return false;
+    at<PV_WIN64 uintptr_t(uint32_t*, uint8_t*, uint8_t)>(kNewLook)(&look, &created, 2);
+    if ((look & 0xFFFF) == 0xFFFF || !at<PV_WIN64 uint8_t(uintptr_t, uint32_t)>(kTie)(ped, look)) return false;
     for (uint32_t i : items) {
         const uint32_t ref[2] = {i, 0};
-        at<uintptr_t(uint32_t, uintptr_t, const uint32_t*, uintptr_t, uintptr_t, uint32_t)>(kFill)(look, ped, ref, 0, 0, 0);
+        at<PV_WIN64 uintptr_t(uint32_t, uintptr_t, const uint32_t*, uintptr_t, uintptr_t, uint32_t)>(kFill)(look, ped, ref, 0, 0, 0);
     }
     return make(ped, look);
 }

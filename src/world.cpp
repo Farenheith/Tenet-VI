@@ -55,13 +55,13 @@ constexpr int kFallbackMostMade = 400;  // only used if kHandlePool can't be rea
 constexpr uint32_t kMinFreeHandles = 128;
 int g_made = 0;
 
-using BulletDtor = void (*)(uint8_t*);
+using BulletDtor = PV_WIN64 void (*)(uint8_t*);
 BulletDtor g_bulletDtor = nullptr;
 std::mutex g_bulletLock;
 std::vector<BulletSeg> g_capturedBullets;
 
 static int extractBulletSegs(uint8_t* b, BulletSeg* out, int cap) {
-    __try {
+    PV_TRY {
         if (!b) return 0;
         int segs = *reinterpret_cast<int*>(b + 0x1F0);
         if (segs <= 0) return 0;
@@ -82,12 +82,12 @@ static int extractBulletSegs(uint8_t* b, BulletSeg* out, int cap) {
             out[found++] = {key, Vector3{s[0], s[1], s[2]}, Vector3{e[0], e[1], e[2]}};
         }
         return found;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
 
-static void onBulletDtor(uint8_t* b) {
+static PV_WIN64 void onBulletDtor(uint8_t* b) {
     BulletSeg tmp[16];
     const int n = extractBulletSegs(b, tmp, 16);
     if (n > 0) {
@@ -126,28 +126,28 @@ int makeAllowance(uint8_t* game) {
 }
 
 bool placeOf(uint8_t* game, uint8_t* item, int kind, const Vector3& here, float radiusSq, float* distSq) {
-    __try {
+    PV_TRY {
         if (kind == VH_WORLD_PEDS && item[0x30] != 3) return false;
         alignas(16) float place[4] = {};
-        reinterpret_cast<void (*)(void*, float*, int)>(game + kPlaceOf)(item, place, 1);
+        reinterpret_cast<PV_WIN64 void (*)(void*, float*, int)>(game + kPlaceOf)(item, place, 1);
         const float x = place[0] - here.x, y = place[1] - here.y, z = place[2] - here.z;
         const float d2 = x * x + y * y + z * z;
         if (!(d2 <= radiusSq)) return false;
         *distSq = d2;
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
 bool handleOf(uint8_t* game, uint8_t* item, int mode, Entity* out) {
-    __try {
+    PV_TRY {
         alignas(16) uint64_t h[2] = {};
-        reinterpret_cast<void (*)(void*, uint64_t*, int)>(game + kHandleOf)(item, h, mode);
+        reinterpret_cast<PV_WIN64 void (*)(void*, uint64_t*, int)>(game + kHandleOf)(item, h, mode);
         if (!h[0] || !h[1] || h[0] == ~0ull || h[1] == ~0ull) return false;
         out->a = h[0], out->b = h[1];
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
@@ -167,10 +167,10 @@ bool one(uint8_t* game, uint8_t* item, int kind, const Vector3& here, float radi
 }
 
 bool flagsOf(const Pool& pool, uint32_t i, uint32_t* flags) {
-    __try {
+    PV_TRY {
         *flags = pool.slots[i];
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
@@ -234,7 +234,7 @@ struct Place {
 // Counts both the CObject broken flag (+0xB0 bit 1) and any detached/broken groups in fragCacheEntry (+0x180 == 0xFFFF).
 // Catching per-group breaks detects partial sign/fence damage even when the root stump never moves or +0xB0 bit 1 wasn't toggled.
 static uint16_t fragBrokenCount(uint8_t* item) {
-    __try {
+    PV_TRY {
         uint16_t broken = (item[0xB0] & 2) ? 1 : 0;
         if (!(item[0xB0] & 0x10)) return broken;
         uint8_t* fragInst = *reinterpret_cast<uint8_t**>(item + 0x38);
@@ -255,7 +255,7 @@ static uint16_t fragBrokenCount(uint8_t* item) {
             if (child < 0 || child >= 512 || status[child] == 0xFFFFu) missing++;
         }
         return static_cast<uint16_t>(broken + missing);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
@@ -263,12 +263,12 @@ static uint16_t fragBrokenCount(uint8_t* item) {
 // How many groups of parts it still has, -1 when unknown. A sign knocked off its post has a shorter list, none marked missing;
 // some things lack a few from the start, so only a drop means anything.
 static int16_t fragGroups(uint8_t* item) {
-    __try {
+    PV_TRY {
         if (!(item[0xB0] & 0x10)) return -1;
         uint8_t* fragInst = *reinterpret_cast<uint8_t**>(item + 0x38);
         uint8_t* cache = fragInst ? *reinterpret_cast<uint8_t**>(fragInst + 0x170) : nullptr;
         return cache ? *reinterpret_cast<const int16_t*>(cache + 0x154) : -1;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }
 }
@@ -278,9 +278,9 @@ static bool hasFragFixFns(uint8_t* game);
 // Is it bent on its foot (a phone booth, a sign), away from the pose it was made in? Nothing is missing then. Read as kResetSkeleton
 // does: the skeleton's N bones (+0x1D8) hold 48 bytes each, then as much again, then which bone each of its models' bones is.
 static bool bentIn(uint8_t* game, uint8_t* item) {
-    __try {
+    PV_TRY {
         if ((*reinterpret_cast<uint32_t*>(item + 0xB0) & kPosed) != kPosed) return false;
-        uint8_t* skel = reinterpret_cast<uint8_t* (*)(void*)>(game + kFragSkeleton)(item);
+        uint8_t* skel = reinterpret_cast<PV_WIN64 uint8_t* (*)(void*)>(game + kFragSkeleton)(item);
         if (!skel) return false;
         const int models = *reinterpret_cast<int*>(skel + 0x14), bones = *reinterpret_cast<int*>(skel + 0x1D8);
         const uint8_t* now = *reinterpret_cast<uint8_t**>(skel);
@@ -297,7 +297,7 @@ static bool bentIn(uint8_t* game, uint8_t* item) {
             }
         }
         return false;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
@@ -310,16 +310,16 @@ static bool bent(uint8_t* game, uint8_t* item) {
 // Where the object in ITEM is (world pos + 3x4 orientation basis), if it is a loose one near HERE,
 // its exact broken-part count, and whether it is an engine-spawned broken fragment piece (+0x101 & 0x40).
 static bool looseAt(uint8_t* game, uint8_t* item, const Vector3& here, float radius, float* place, float* mat, uint16_t* broken, bool* isFrag) {
-    __try {
+    PV_TRY {
         if (item[0x30] != 4) return false;
-        reinterpret_cast<void (*)(void*, float*, int)>(game + kPlaceOf)(item, place, 1);
+        reinterpret_cast<PV_WIN64 void (*)(void*, float*, int)>(game + kPlaceOf)(item, place, 1);
         const float x = place[0] - here.x, y = place[1] - here.y, z = place[2] - here.z;
         if (!(x * x + y * y + z * z <= radius * radius)) return false;
         memcpy(mat, item + 0x40, 48);
         *broken = fragBrokenCount(item) + bent(game, item);
         *isFrag = (item[0x101] & 0x40) != 0;
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
@@ -339,23 +339,23 @@ static bool hasFragFixFns(uint8_t* game) {
 static uint8_t* fragParentOf(uint8_t* game, uint8_t* item, bool canResolve, uint32_t* outRef) {
     *outRef = kNoRef;
     if (!canResolve) return nullptr;
-    __try {
-        uint8_t* c0a = reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kObjPhysComp)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+    PV_TRY {
+        uint8_t* c0a = reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t)>(game + kObjPhysComp)(*reinterpret_cast<uint32_t*>(item + 0x9C));
         if (!c0a) return nullptr;
         const uint32_t ref = *reinterpret_cast<const uint32_t*>(c0a + 0x27C);
         if ((ref & kNoRef) == kNoRef) return nullptr;
         *outRef = ref;
-        return reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kResolveRef)(ref);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t)>(game + kResolveRef)(ref);
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         *outRef = kNoRef;
         return nullptr;
     }
 }
 
 static uint8_t entityTypeOf(uint8_t* ent) {
-    __try {
+    PV_TRY {
         return ent ? ent[0x30] : 0;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
@@ -363,8 +363,8 @@ static uint8_t entityTypeOf(uint8_t* ent) {
 // Does ITEM hang on something? ON: what (vehicle, ped or object). For peds, reads the exact bone index and local
 // offset/quaternion from the attachment component (+0xC0/+0xD0/+0xE0); for vehicles/objects, uses parent/child matrices.
 static bool attached(uint8_t* game, uint8_t* item, uint8_t** on, Mount* mount) {
-    __try {
-        auto* c = reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kAttachOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+    PV_TRY {
+        auto* c = reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t)>(game + kAttachOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
         if (!c || !c[0x14C]) return false;
         auto* holder = *reinterpret_cast<uint8_t**>(c + 0x10);
         if (!holder || (holder[0x30] != 2 && holder[0x30] != 3 && holder[0x30] != 4)) return true;
@@ -383,7 +383,7 @@ static bool attached(uint8_t* game, uint8_t* item, uint8_t** on, Mount* mount) {
             *mount = relative(parent, child);
         }
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         *on = nullptr;
         return true;
     }
@@ -564,20 +564,20 @@ static uint8_t* fragGame() {
 }
 
 static int objectBrokenIn(uint8_t* game, const Entity* e) {
-    __try {
-        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+    PV_TRY {
+        auto* item = reinterpret_cast<PV_WIN64 uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
         if (!item || item[0x30] != 4) return 0;
         return static_cast<int>(fragBrokenCount(item) + bent(game, item));
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
 
 static int16_t objectGroupsIn(uint8_t* game, const Entity* e) {
-    __try {
-        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+    PV_TRY {
+        auto* item = reinterpret_cast<PV_WIN64 uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
         return item && item[0x30] == 4 ? fragGroups(item) : -1;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }
 }
@@ -593,33 +593,33 @@ int objectBrokenCount(const Entity& e) {
 }
 
 static void resetSkeletonIn(uint8_t* game, uint8_t* ent) {
-    __try {
-        uint8_t* skel = reinterpret_cast<uint8_t* (*)(void*)>(game + kFragSkeleton)(ent);
-        if (skel) reinterpret_cast<void (*)(void*)>(game + kResetSkeleton)(skel);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    PV_TRY {
+        uint8_t* skel = reinterpret_cast<PV_WIN64 uint8_t* (*)(void*)>(game + kFragSkeleton)(ent);
+        if (skel) reinterpret_cast<PV_WIN64 void (*)(void*)>(game + kResetSkeleton)(skel);
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
 static void resetObjectSkeletonIn(uint8_t* game, const Entity* e) {
-    __try {
-        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+    PV_TRY {
+        auto* item = reinterpret_cast<PV_WIN64 uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
         if (item && item[0x30] == 4) resetSkeletonIn(game, item);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
 static void showBrokenIn(uint8_t* game, const Entity* e) {
-    __try {
-        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+    PV_TRY {
+        auto* item = reinterpret_cast<PV_WIN64 uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
         if (!item || item[0x30] != 4) return;
-        void* all = reinterpret_cast<void* (*)(uint8_t*)>(game + kExtensionsOf)(item);
-        auto* hidden = reinterpret_cast<uint8_t* (*)(void*, uint32_t)>(game + kFindExtension)(all, *reinterpret_cast<uint32_t*>(game + kHiddenId));
+        void* all = reinterpret_cast<PV_WIN64 void* (*)(uint8_t*)>(game + kExtensionsOf)(item);
+        auto* hidden = reinterpret_cast<PV_WIN64 uint8_t* (*)(void*, uint32_t)>(game + kFindExtension)(all, *reinterpret_cast<uint32_t*>(game + kHiddenId));
         if (!hidden) return;
         const uint32_t mask = *reinterpret_cast<uint32_t*>(hidden + kHiddenMask);  // the last reason lifted frees the extension
         const auto set = *reinterpret_cast<void (**)(uint8_t*, int, bool, bool)>(*reinterpret_cast<uint8_t**>(item) + kSetVisible);
         for (int reason = 0; reason < 32; reason++)
             if (!(mask >> reason & 1)) set(item, reason, true, false);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
@@ -635,14 +635,14 @@ void resetObjectSkeleton(const Entity& e) {
 }
 
 static bool fixEntityByRefIn(uint8_t* game, uint32_t packedRef) {
-    __try {
-        uint8_t* ent = reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kResolveRef)(packedRef);
+    PV_TRY {
+        uint8_t* ent = reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t)>(game + kResolveRef)(packedRef);
         if (!ent || !(ent[0xB0] & 0x10)) return false;
         if (fragBrokenCount(ent) == 0) return false;
-        reinterpret_cast<void (*)(void*)>(game + kFixFrag)(ent);
+        reinterpret_cast<PV_WIN64 void (*)(void*)>(game + kFixFrag)(ent);
         resetSkeletonIn(game, ent);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
@@ -655,10 +655,10 @@ bool fixEntityByRef(uint32_t packedRef) {
 }
 
 static uint8_t* projectileEntity(uint8_t* item) {
-    __try {
+    PV_TRY {
         const uintptr_t raw = *reinterpret_cast<uintptr_t*>(item + 8) & ~uintptr_t(0xF);
         return reinterpret_cast<uint8_t*>(raw);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
     }
 }
@@ -703,12 +703,12 @@ constexpr size_t kPieceFirst = 0x450, kPieceNext = 0x438, kPieceParent = 0x468, 
 constexpr size_t kPieceTicket = 0x510, kPieceRefused = 0x518, kPieceFlags = 0x51A, kInstEntity = 0x48;
 constexpr uint8_t kWantsObject = 0x20, kRefusedFlag = 0x01;
 constexpr int kMostPieces = 512;
-using PieceUpdate = uint8_t (*)(uint8_t*, float, uint32_t);
+using PieceUpdate = PV_WIN64 uint8_t (*)(uint8_t*, float, uint32_t);
 static PieceUpdate g_pieceUpdate;
 static uint8_t* g_game = nullptr;
 
 static void askForPieces(uint8_t* entry) {
-    __try {
+    PV_TRY {
         bool want = false;
         auto* piece = *reinterpret_cast<uint8_t**>(entry + kPieceFirst);
         for (int i = 0; piece && i < kMostPieces; i++, piece = *reinterpret_cast<uint8_t**>(piece + kPieceNext)) {
@@ -730,12 +730,12 @@ static void askForPieces(uint8_t* entry) {
             for (uint32_t i = 0; i < count; i++)
                 if (items[i] == entry) return;
         }
-        reinterpret_cast<void (*)(uint8_t*, uint8_t*)>(g_game + kPieceEnqueue)(mgr, entry);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        reinterpret_cast<PV_WIN64 void (*)(uint8_t*, uint8_t*)>(g_game + kPieceEnqueue)(mgr, entry);
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
-static uint8_t onPieceUpdate(uint8_t* entry, float dt, uint32_t flag) {
+static PV_WIN64 uint8_t onPieceUpdate(uint8_t* entry, float dt, uint32_t flag) {
     const uint8_t alive = g_pieceUpdate(entry, dt, flag);
     if (alive & 1) askForPieces(entry);
     return alive;
@@ -768,11 +768,11 @@ int badCloth() { return g_badCloth.exchange(0); }
 // crashed there twice in a rewind.
 // shortcut: the layouts of 2 and 6 speakers have their own functions, not guarded; do the same if one ever crashes.
 constexpr size_t kSpeakers = 0x1B330;
-using Speakers = void (*)(void*, const float*);
+using Speakers = PV_WIN64 void (*)(void*, const float*);
 static Speakers g_speakers;
 static std::atomic<int> g_badSounds{0};
 
-static void onSpeakers(void* out, const float* from) {
+static PV_WIN64 void onSpeakers(void* out, const float* from) {
     if (isDirection(from)) return g_speakers(out, from);
     g_badSounds++;
     alignas(16) static const float ahead[4] = {0, 1, 0, 0};
@@ -790,10 +790,10 @@ int screenEffects(uint32_t* out, int cap) {
     auto* game = static_cast<uint8_t*>(getGameImage(&size));
     if (!game || size <= kEffectsEnd) return 0;
     int found = 0;
-    __try {
+    PV_TRY {
         auto* fx = *reinterpret_cast<uint8_t**>(game + kEffects);
         for (; fx && fx != game + kEffectsEnd && found < cap; fx = *reinterpret_cast<uint8_t**>(fx + kEffectNext)) out[found++] = ***reinterpret_cast<uint32_t***>(fx);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
     return found;
 }
@@ -811,7 +811,7 @@ static int eachMark(F f) {
     auto* game = static_cast<uint8_t*>(getGameImage(&size));
     if (!game || size <= kMarks) return 0;
     int removed = 0;
-    __try {
+    PV_TRY {
         const uint32_t count = std::min(*reinterpret_cast<uint32_t*>(game + kMarkCount), kMostMarks);
         for (uint32_t i = 0; i < count; i++) {
             uint8_t* m = game + kMarks + i * kMark;
@@ -819,7 +819,7 @@ static int eachMark(F f) {
             const auto* p = reinterpret_cast<const float*>(m + kMarkPlace);
             if (f(p[0], p[1], p[2], *reinterpret_cast<const float*>(m + kMarkAge))) m[kMarkFlags] |= 1, removed++;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
     return removed;
 }
@@ -851,14 +851,14 @@ static void eachBurn(F f) {
     if (getGameVersion() != 1794606036) return;
     auto* game = static_cast<uint8_t*>(getGameImage(&size));
     if (!game || size <= kBurnRoom + 4 || *reinterpret_cast<uint32_t*>(game + kBurnRoom) != kMostBurns) return;
-    __try {
+    PV_TRY {
         auto* burns = *reinterpret_cast<uint8_t**>(game + kBurns);
         const auto* used = *reinterpret_cast<const uint32_t**>(game + kBurnUsed);
         const auto* made = *reinterpret_cast<const uint16_t**>(game + kBurnMade);
         if (!burns || !used || !made) return;
         for (uint32_t i = 0; i < kMostBurns; i++)
             if (used[i / 32] >> (i % 32) & 1 && !(burns[i * kBurn + kBurnFlags] & kBurnOfMap)) f(burns + i * kBurn, g_burns[i], made[i]);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
@@ -891,7 +891,7 @@ int undoBurns(double cursor, const std::vector<Vector3>* around, float radius) {
 constexpr size_t kStandInFade = 0xA9A070;
 std::atomic<bool> g_swapAtOnce{false};
 bool (*g_standInFade)(void*, float*) = nullptr;
-bool onStandInFade(void* instances, float* fade) {
+PV_WIN64 bool onStandInFade(void* instances, float* fade) {
     if (g_swapAtOnce) fade[1] = 1;
     return g_standInFade(instances, fade);
 }
@@ -921,7 +921,7 @@ bool install(HMODULE module) {
 }
 
 static int readBulletsGuarded(uint8_t* game, const Vector3& here, float radiusSq, BulletSeg* out, int cap) {
-    __try {
+    PV_TRY {
         int count = *reinterpret_cast<int*>(game + kBulletCount);
         if (count <= 0) return 0;
         if (count > 256) count = 256;
@@ -936,7 +936,7 @@ static int readBulletsGuarded(uint8_t* game, const Vector3& here, float radiusSq
             }
         }
         return found;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
@@ -972,12 +972,12 @@ static uint8_t* railGame() {
 }
 
 static float* railSpeedIn(uint8_t* game, const Entity* e) {
-    __try {
-        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+    PV_TRY {
+        auto* item = reinterpret_cast<PV_WIN64 uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
         if (!item || item[0x30] != 2 || item[kVehicleType] < 12 || item[kVehicleType] > 14) return nullptr;  // engine, carriage, tram
-        auto* train = reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kTrainOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+        auto* train = reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t)>(game + kTrainOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
         return train ? reinterpret_cast<float*>(train + kSpeeds) : nullptr;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
     }
 }
@@ -988,13 +988,13 @@ float* railSpeed(const Entity& e) {
 }
 
 static uint8_t* engineCompOf(uint8_t* game, const Entity* e) {
-    auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+    auto* item = reinterpret_cast<PV_WIN64 uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
     if (!item || item[0x30] != 2) return nullptr;
-    return reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kEngineOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+    return reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t)>(game + kEngineOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
 }
 
 static float fuelIn(uint8_t* game, const Entity* e) {
-    __try {
+    PV_TRY {
         uint8_t* c = engineCompOf(game, e);
         if (!c) return -1;
         const uint32_t n = *reinterpret_cast<uint32_t*>(c + kTankCount);
@@ -1003,13 +1003,13 @@ static float fuelIn(uint8_t* game, const Entity* e) {
         float sum = 0;
         for (uint32_t i = 0; i < n; i++) sum += *reinterpret_cast<const float*>(tanks + i * kTankSize + 4);
         return std::isfinite(sum) ? sum : -1;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }
 }
 
 static void mendEngineIn(uint8_t* game, const Entity* e, float fuel) {
-    __try {
+    PV_TRY {
         uint8_t* c = engineCompOf(game, e);
         if (!c) return;
         const uint32_t engines = *reinterpret_cast<uint32_t*>(c + kEngineCount), tanks = *reinterpret_cast<uint32_t*>(c + kTankCount);
@@ -1023,24 +1023,24 @@ static void mendEngineIn(uint8_t* game, const Entity* e, float fuel) {
             const float add = std::min(missing, t[0] - t[1]);
             if (add > 0) t[1] += add, missing -= add;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
 static bool engineIn(uint8_t* game, const Entity* e) {
-    __try {
+    PV_TRY {
         const uint8_t* engine = engineCompOf(game, e);
         return engine && engine[0x10] & (4 | 8);  // 4 is there whenever it is on (seen in game)
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
 static bool driveableIn(uint8_t* game, const Entity* e) {
-    __try {
-        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
-        return item && item[0x30] == 2 && reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kDriveableOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    PV_TRY {
+        auto* item = reinterpret_cast<PV_WIN64 uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+        return item && item[0x30] == 2 && reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t)>(game + kDriveableOf)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
@@ -1075,27 +1075,27 @@ static uint8_t* lightsGame() {
 }
 
 static uint8_t* lightsIn(uint8_t* game, const Entity* e) {
-    auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
-    return item && item[0x30] == 2 ? reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kLightsOf)(*reinterpret_cast<uint32_t*>(item + 0x9C)) : nullptr;
+    auto* item = reinterpret_cast<PV_WIN64 uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+    return item && item[0x30] == 2 ? reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t)>(game + kLightsOf)(*reinterpret_cast<uint32_t*>(item + 0x9C)) : nullptr;
 }
 
 static bool lightsOnIn(uint8_t* game, const Entity* e) {
-    __try {
+    PV_TRY {
         const uint8_t* lights = lightsIn(game, e);
-        const uint32_t group = reinterpret_cast<uint32_t (*)(uint32_t)>(game + kLightGroup)(static_cast<uint32_t>(kHeadlights));
+        const uint32_t group = reinterpret_cast<PV_WIN64 uint32_t (*)(uint32_t)>(game + kLightGroup)(static_cast<uint32_t>(kHeadlights));
         return lights && group < 64 && *reinterpret_cast<const uint64_t*>(lights + kGroupsOn) >> group & 1;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
 static void setLightsIn(uint8_t* game, const Entity* e, bool on, bool keep) {
-    __try {
+    PV_TRY {
         uint8_t* lights = lightsIn(game, e);
         alignas(16) uint8_t whenDone[0x70] = {};  // a callback: none
         // 4: on behalf of a script, as SET_VEHICLE_LIGHTS, which can only keep them for ever.
-        if (lights) reinterpret_cast<void (*)(uint8_t*, const uint64_t*, uint8_t, uint8_t, uint8_t, uint8_t, uint32_t, uint32_t, void*, uint8_t)>(game + kSetLights)(lights, &kHeadlights, 4, on, 1, keep, 0, 0, whenDone, 0);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (lights) reinterpret_cast<PV_WIN64 void (*)(uint8_t*, const uint64_t*, uint8_t, uint8_t, uint8_t, uint8_t, uint32_t, uint32_t, void*, uint8_t)>(game + kSetLights)(lights, &kHeadlights, 4, on, 1, keep, 0, 0, whenDone, 0);
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
@@ -1105,10 +1105,10 @@ static uint8_t* const& lightsCode() {
 }
 
 static bool hasLightsIn(uint8_t* game, const Entity* e) {
-    __try {
+    PV_TRY {
         const uint8_t* lights = lightsIn(game, e);
         return !lights || *reinterpret_cast<const uint32_t*>(lights + kGroupCount);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return true;
     }
 }
@@ -1137,9 +1137,9 @@ float fuel(const Entity& e) {
 
 // A repair lifts them (0x5B64CC0), but one the crash left to be noted (0xDAFA90) can come back right after it.
 static uint32_t liftReasonsIn(uint8_t* game, const Entity* e) {
-    __try {
-        auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
-        uint8_t* c = item && item[0x30] == 2 ? reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kDriveableOf)(*reinterpret_cast<uint32_t*>(item + 0x9C)) : nullptr;
+    PV_TRY {
+        auto* item = reinterpret_cast<PV_WIN64 uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+        uint8_t* c = item && item[0x30] == 2 ? reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t)>(game + kDriveableOf)(*reinterpret_cast<uint32_t*>(item + 0x9C)) : nullptr;
         if (!c || c[kReasonsKept] != 1) return 0;
         *reinterpret_cast<uint32_t*>(c + kReasonsToCome) &= ~kEngineReasons;
         uint32_t& reasons = *reinterpret_cast<uint32_t*>(c + kReasons);
@@ -1148,7 +1148,7 @@ static uint32_t liftReasonsIn(uint8_t* game, const Entity* e) {
         reasons &= ~kNoStart;
         *reinterpret_cast<uint32_t*>(c + kFirstReason) = kNoReason;
         return lifted;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
@@ -1175,13 +1175,13 @@ static uint8_t* wheelGame() {
 }
 
 static uint8_t* wheelCompOf(uint8_t* game, const Entity* e) {
-    auto* item = reinterpret_cast<uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
+    auto* item = reinterpret_cast<PV_WIN64 uint8_t* (*)(const Entity*)>(game + kEntityOf)(e);
     if (!item || item[0x30] != 2) return nullptr;
-    return reinterpret_cast<uint8_t* (*)(uint32_t)>(game + kWheelComp)(*reinterpret_cast<uint32_t*>(item + 0x9C));
+    return reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t)>(game + kWheelComp)(*reinterpret_cast<uint32_t*>(item + 0x9C));
 }
 
 static int readWheelsGuarded(uint8_t* game, const Entity* e, WheelState* out, int cap) {
-    __try {
+    PV_TRY {
         uint8_t* wc = wheelCompOf(game, e);
         if (!wc) return 0;
         const int n = *reinterpret_cast<int*>(wc + kWheelCountOff);
@@ -1197,13 +1197,13 @@ static int readWheelsGuarded(uint8_t* game, const Entity* e, WheelState* out, in
             out[i] = {spin, speed};
         }
         return take;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
 
 static void writeWheelsGuarded(uint8_t* game, const Entity* e, const WheelState* in, int count, bool writeSpeed) {
-    __try {
+    PV_TRY {
         uint8_t* wc = wheelCompOf(game, e);
         if (!wc) return;
         const int n = *reinterpret_cast<int*>(wc + kWheelCountOff);
@@ -1216,7 +1216,7 @@ static void writeWheelsGuarded(uint8_t* game, const Entity* e, const WheelState*
             *reinterpret_cast<float*>(w + kWheelSpinOff) = in[i].spin;
             if (writeSpeed) *reinterpret_cast<float*>(w + kWheelSpeedOff) = in[i].speed;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 

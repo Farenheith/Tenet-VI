@@ -1,0 +1,7 @@
+name = "Tenet-VI (Rewind)"
+version = "0.8.7-pengvin.1"
+author = "Wilnox23 (PengVIn port)"
+description = "Hold LB + RB (or Page Down) and the whole world runs backwards, live, for up to 15 seconds: you, the people, the traffic, explosions, sound, police. Offline story mode only. The visual rewind effect (sandevistan trail) is not ported yet."
+library = "libtenet_vi.so"
+abi = "1.6"
+enabled = false

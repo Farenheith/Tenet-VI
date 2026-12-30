@@ -48,13 +48,13 @@ void each(uintptr_t table, F f) {
 }
 
 uintptr_t component(Ped player, size_t of) {
-    const uintptr_t ped = reinterpret_cast<uintptr_t (*)(const Entity*)>(g_game + kPedOf)(&player);
-    return ped ? reinterpret_cast<uintptr_t (*)(uint32_t)>(g_game + of)(get<uint32_t>(ped + 0x9C)) : 0;
+    const uintptr_t ped = reinterpret_cast<PV_WIN64 uintptr_t (*)(const Entity*)>(g_game + kPedOf)(&player);
+    return ped ? reinterpret_cast<PV_WIN64 uintptr_t (*)(uint32_t)>(g_game + of)(get<uint32_t>(ped + 0x9C)) : 0;
 }
 
 struct Lock {
-    Lock() { reinterpret_cast<void (*)(uintptr_t)>(g_game + kEnter)(g_game + kLock); }
-    ~Lock() { reinterpret_cast<void (*)(uintptr_t)>(g_game + kLeave)(g_game + kLock); }
+    Lock() { reinterpret_cast<PV_WIN64 void (*)(uintptr_t)>(g_game + kEnter)(g_game + kLock); }
+    ~Lock() { reinterpret_cast<PV_WIN64 void (*)(uintptr_t)>(g_game + kLeave)(g_game + kLock); }
 };
 
 int records(Ped player, Live* out) {
@@ -152,7 +152,7 @@ bool goTo(Ped player, const Known& then) {
     if (stars == want && !missing) {
         if (want > 0 && get<int>(law + kScore) != then.score) {  // a new chase adds its own to the score
             memcpy(reinterpret_cast<void*>(law + kScore), &then.score, sizeof(int));
-            const uintptr_t chase = reinterpret_cast<uintptr_t (*)(uint32_t, int)>(g_game + kChaseOf)(get<uint32_t>(law + kChases), 0);
+            const uintptr_t chase = reinterpret_cast<PV_WIN64 uintptr_t (*)(uint32_t, int)>(g_game + kChaseOf)(get<uint32_t>(law + kChases), 0);
             if (chase) memcpy(reinterpret_cast<void*>(chase + kChaseScore), &then.score, sizeof(int));
         }
         return true;

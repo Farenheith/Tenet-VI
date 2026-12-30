@@ -80,20 +80,20 @@ struct HeldEffect {
     bool evict = false;  // marked to be released on the game's next onDestroy call
 };
 
-using EffectUpdate = void (*)(uint8_t*, float, void*, void*);
-using EffectCall = void (*)(uint8_t*);
-using CloudOf = uint8_t* (*)(uint32_t);
-using Spawn = void (*)(uint8_t*, void*, float, bool);
-using Update = void (*)(uint8_t*, void*, void*, float);
-using Request = void (*)(void*, int);
-using Append = void (*)(void*, const void*);
-using Fill = void (*)(void*);
+using EffectUpdate = PV_WIN64 void (*)(uint8_t*, float, void*, void*);
+using EffectCall = PV_WIN64 void (*)(uint8_t*);
+using CloudOf = PV_WIN64 uint8_t* (*)(uint32_t);
+using Spawn = PV_WIN64 void (*)(uint8_t*, void*, float, bool);
+using Update = PV_WIN64 void (*)(uint8_t*, void*, void*, float);
+using Request = PV_WIN64 void (*)(void*, int);
+using Append = PV_WIN64 void (*)(void*, const void*);
+using Fill = PV_WIN64 void (*)(void*);
 struct Points {
     Point* first;
     int count;
 };
-using Modules = void (*)(void*, void*, uint8_t*, void*, float, Points*, uint16_t, bool);
-using Make = uint64_t (*)(uint8_t*, uint32_t);
+using Modules = PV_WIN64 void (*)(void*, void*, uint8_t*, void*, float, Points*, uint16_t, bool);
+using Make = PV_WIN64 uint64_t (*)(uint8_t*, uint32_t);
 
 uint8_t* g_game;
 Spawn g_spawn;
@@ -124,7 +124,7 @@ const Point* lastList(uint8_t* cloud, int* count) { return listOf(cloud, kLastLi
 
 // Sparks and what explosions throw are few and short-lived: on the processor they can be recorded like the rest.
 // shortcut: the graphics card's other clouds (flames, rain, insects) still only go forward: 5952 particles is all there is.
-uint64_t onMake(uint8_t* rule, uint32_t owner) {
+PV_WIN64 uint64_t onMake(uint8_t* rule, uint32_t owner) {
     if (rule && rule[kOnCard] == 1) {
         for (int i = 0; i < 2; i++) {
             const char* name = at<const char*>(rule, kNames + i * 8);
@@ -251,7 +251,7 @@ void record(uint8_t* cloud) {
     g_worst = std::max(g_worst, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 }
 
-void onEffect(uint8_t* effect, float dt, void* a, void* b) {
+PV_WIN64 void onEffect(uint8_t* effect, float dt, void* a, void* b) {
     bool kill = false, stop = false;
     {
         std::lock_guard<std::mutex> lock(g_lock);
@@ -309,7 +309,7 @@ void onEffect(uint8_t* effect, float dt, void* a, void* b) {
     g_effect(effect, dt, a, b);
 }
 
-void onDestroy(uint8_t* effect) {
+PV_WIN64 void onDestroy(uint8_t* effect) {
     {
         std::lock_guard<std::mutex> lock(g_lock);
         if (g_rewinding) return;
@@ -362,7 +362,7 @@ void onDestroy(uint8_t* effect) {
     g_destroy(effect);
 }
 
-void onSpawn(uint8_t* cloud, void* effect, float dt, bool paused) {
+PV_WIN64 void onSpawn(uint8_t* cloud, void* effect, float dt, bool paused) {
     if (!g_rewinding) return g_spawn(cloud, effect, dt, paused);
     int have = 0, want = 0;
     lastList(cloud, &have);
@@ -373,7 +373,7 @@ void onSpawn(uint8_t* cloud, void* effect, float dt, bool paused) {
     reinterpret_cast<Request>(g_game + kRequest)(cloud + kList, std::max(want - have, 0));
 }
 
-void onUpdate(uint8_t* cloud, void* effect, void* scratch, float dt) {
+PV_WIN64 void onUpdate(uint8_t* cloud, void* effect, void* scratch, float dt) {
     if (!g_rewinding) {
         record(cloud);
         return g_update(cloud, effect, scratch, dt);
@@ -399,7 +399,7 @@ void onUpdate(uint8_t* cloud, void* effect, void* scratch, float dt) {
     }
 }
 
-void onBirth(uint8_t* cloud, void* effect, void* scratch, float dt) {
+PV_WIN64 void onBirth(uint8_t* cloud, void* effect, void* scratch, float dt) {
     if (!g_rewinding) return g_birth(cloud, effect, scratch, dt);
     reinterpret_cast<Fill>(g_game + kFill)(cloud + kList);  // the room left over holds "no particle"
     {
@@ -417,7 +417,7 @@ void onBirth(uint8_t* cloud, void* effect, void* scratch, float dt) {
     }
     // The game ends a cloud's frame like this: left out, the cloud is not drawn.
     if (!at<uint8_t>(effect, kHidden) && at<void*>(cloud, kRule))
-        reinterpret_cast<void (*)(void*, void*, uint8_t*, void*)>(g_game + kDraw)(at<void*>(cloud, kRule), effect, cloud, cloud + kBox);
+        reinterpret_cast<PV_WIN64 void (*)(void*, void*, uint8_t*, void*)>(g_game + kDraw)(at<void*>(cloud, kRule), effect, cloud, cloud + kBox);
     if (at<float>(cloud, kBox) > at<float>(cloud, kBox + sizeof(Corner))) at<Corner>(cloud, kBox) = at<Corner>(cloud, kBox + sizeof(Corner)) = at<Corner>(cloud, kPlace);
     reinterpret_cast<EffectCall>(g_game + kSee)(cloud);
     reinterpret_cast<EffectCall>(g_game + kShow)(cloud);

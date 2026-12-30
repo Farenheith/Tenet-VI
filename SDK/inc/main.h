@@ -5,6 +5,21 @@
 // This file and types.h are plain C11 too, for bindings (Rust's bindgen, Zig, C#): natives.h and nativecaller.h are
 // C++ only.
 #pragma once
+
+// PengVIn port: the Linux build marks Win64-convention functions (detours and direct title
+// calls) with PV_WIN64. MSVC's x64 default already is Win64, so the macro stays empty in
+// Windows builds and nothing below changes there.
+#ifndef PV_WIN64
+#define PV_WIN64
+#endif
+
+// PengVIn port: the Linux build renames the structured-exception blocks to PV_TRY/PV_EXCEPT
+// (libstdc++ defines __try/__catch of its own). On Windows they are the blocks themselves.
+#ifndef PV_TRY
+#define PV_TRY __try
+#define PV_EXCEPT(...) __except(__VA_ARGS__)
+#endif
+
 #include <windows.h>
 #include "types.h"
 

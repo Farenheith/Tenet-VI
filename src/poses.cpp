@@ -31,10 +31,10 @@ constexpr int kMaxBones = 1024, kMaxParts = 47;
 constexpr uint16_t kNoBone = 0xFFFFu;
 constexpr float kScalePack = 4096.0f;
 
-using Pass = void (*)(uint8_t*, void*, void*);
-using PostPass = void (*)(void*, float, void*);
-using Wheels = void (*)(uint8_t*);
-using Job = uint8_t (*)(uint8_t*);
+using Pass = PV_WIN64 void (*)(uint8_t*, void*, void*);
+using PostPass = PV_WIN64 void (*)(void*, float, void*);
+using Wheels = PV_WIN64 void (*)(uint8_t*);
+using Job = PV_WIN64 uint8_t (*)(uint8_t*);
 // A skeleton of our own in the pose held, for the clothes: worked out once a frame, by whoever asks first.
 struct Double {
     alignas(8) uint8_t head[0x1E0];
@@ -114,15 +114,15 @@ bool validRow(const float* row) {
 }
 
 uint8_t* skeletonOf(const Entity& e, bool* ped = nullptr) {
-    void* entity = reinterpret_cast<void* (*)(const Entity*)>(g_game + kEntityOf)(&e);
+    void* entity = reinterpret_cast<PV_WIN64 void* (*)(const Entity*)>(g_game + kEntityOf)(&e);
     if (ped) *ped = entity && static_cast<uint8_t*>(entity)[0x30] == 3;
-    return entity ? reinterpret_cast<uint8_t* (*)(void*)>(g_game + kSkeletonOf)(entity) : nullptr;
+    return entity ? reinterpret_cast<PV_WIN64 uint8_t* (*)(void*)>(g_game + kSkeletonOf)(entity) : nullptr;
 }
 
 // No objects with destructors in here: it has to survive a skeleton that goes away while it is read.
 int copyBones(const Entity& e, Bone* outObj, Bone* outLoc, uint16_t* rowToBone, PartRef* outParts, int* outPartCount,
               uint32_t* layout, uint32_t* partsHash) {
-    __try {
+    PV_TRY {
         uint8_t* skeleton = skeletonOf(e);
         if (!skeleton) return 0;
         const int count = *reinterpret_cast<int*>(skeleton + kCount);
@@ -151,15 +151,15 @@ int copyBones(const Entity& e, Bone* outObj, Bone* outLoc, uint16_t* rowToBone, 
                          {packScale(loc[8]), packScale(loc[9]), packScale(loc[10])}};
         }
         return count;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
 
 uint8_t* skeletonGuarded(const Entity& e, bool* ped = nullptr) {
-    __try {
+    PV_TRY {
         return skeletonOf(e, ped);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
     }
 }
@@ -382,36 +382,36 @@ void workOutLocals(uint8_t* skeleton) {
 // the second for its turn. Clothes and hair are worked out from the frame, not from the skeleton: left as the animation had
 // it, they would follow a body that is not the one shown.
 void tellClothes(uint8_t* skeleton, float* frame, const uint16_t* places) {
-    __try {
+    PV_TRY {
         workOutLocals(skeleton);
         fillFrame(skeleton, frame, places, 0xFFFFFFFFu);
         g_framed++;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
 // Floats of a skeleton's memory: its rows, then for each bone its row. 0 if it can't be.
 size_t sizeOf(uint8_t* skeleton) {
-    __try {
+    PV_TRY {
         const int count = *reinterpret_cast<int*>(skeleton + kCount), parts = *reinterpret_cast<int*>(skeleton + kParts);
         if (count <= 0 || count > kMaxBones || parts <= 0 || parts > kMaxParts) return 0;
         size_t bones = 0;
         for (int i = 0; i < parts; i++) bones += *reinterpret_cast<uint16_t*>(*reinterpret_cast<uint8_t**>(skeleton + kPart + i * 8) + kPartBones);
         return static_cast<size_t>(2 * count + 1) * (kRow / 4) + (bones + 1) / 2;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
 
 bool makeDouble(uint8_t* skeleton, const Pose* pose, uint8_t* head, float* memory, size_t floats) {
-    __try {
+    PV_TRY {
         memcpy(head, skeleton, sizeof(Double::head));
         memcpy(memory, *reinterpret_cast<float**>(skeleton), floats * sizeof(float));
         *reinterpret_cast<float**>(head) = memory;
         if (sizeOf(head) != floats || !applyHeld(head, pose, 1, false)) return false;
         workOutLocals(head);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
@@ -446,7 +446,7 @@ std::shared_ptr<Double> posed(uint8_t* skeleton) {
     return held.worn->ok ? held.worn : nullptr;
 }
 
-uint8_t onPoseJob(uint8_t* job) {
+PV_WIN64 uint8_t onPoseJob(uint8_t* job) {
     if (g_any) {
         auto* skeleton = *reinterpret_cast<uint8_t**>(job + 0x30);
         if (heldPed(skeleton)) {
@@ -459,10 +459,10 @@ uint8_t onPoseJob(uint8_t* job) {
 }
 
 void fillGuarded(uint8_t* skeleton, const uint16_t* places, float* to, uint32_t bytes) {
-    __try {
+    PV_TRY {
         fillFrame(skeleton, to, places, bytes);
         g_copied++;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 bool tell(const Posed& p, void* to, uint32_t bytes) {
@@ -471,7 +471,7 @@ bool tell(const Posed& p, void* to, uint32_t bytes) {
     return worn != nullptr;
 }
 
-uint8_t onCopyJob(uint8_t* job) {
+PV_WIN64 uint8_t onCopyJob(uint8_t* job) {
     if (!g_any) return g_copyJob(job);
     const void* owner = *reinterpret_cast<void**>(job + 0x58);
     auto* to = *reinterpret_cast<float**>(job + 0x28);
@@ -496,7 +496,7 @@ uint8_t onCopyJob(uint8_t* job) {
 
 // How many of the skeleton's bones FRAME has elsewhere: over 1 cm or some 10 degrees away.
 int wrongBones(uint8_t* skeleton, const uint16_t* places, const float* frame, uint32_t bytes) {
-    __try {
+    PV_TRY {
         const int count = *reinterpret_cast<int*>(skeleton + kCount), parts = *reinterpret_cast<int*>(skeleton + kParts);
         if (count <= 0 || count > kMaxBones) return 0;
         int bones = 0, wrong = 0;
@@ -518,7 +518,7 @@ int wrongBones(uint8_t* skeleton, const uint16_t* places, const float* frame, ui
             wrong += off;
         }
         return wrong;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
@@ -548,7 +548,7 @@ void dressCloth(uint8_t* job) {
     fillGuarded(worn->head, p.places, frame, bytes);
 }
 
-uint8_t onClothJob(uint8_t* job) {
+PV_WIN64 uint8_t onClothJob(uint8_t* job) {
     if (g_any) dressCloth(job);
     const float speed = g_clothSpeed;
     float& step = *reinterpret_cast<float*>(job + kClothStep);
@@ -560,7 +560,7 @@ uint8_t onClothJob(uint8_t* job) {
     return done;
 }
 
-void onPass(uint8_t* skeleton, void* frame, void* places) {
+PV_WIN64 void onPass(uint8_t* skeleton, void* frame, void* places) {
     t_lastSkeleton = nullptr;
     g_pass(skeleton, frame, places);
     g_passes++;
@@ -578,7 +578,7 @@ void onPass(uint8_t* skeleton, void* frame, void* places) {
     if (held.ped && held.weight >= 1 && frame && places) tellClothes(skeleton, static_cast<float*>(frame), static_cast<const uint16_t*>(places));
 }
 
-void onPostPass(void* animComp, float dt, void* ctx) {
+PV_WIN64 void onPostPass(void* animComp, float dt, void* ctx) {
     uint8_t* skel = t_lastSkeleton;
     t_lastSkeleton = nullptr;
     g_postPass(animComp, dt, ctx);
@@ -594,15 +594,15 @@ void onPostPass(void* animComp, float dt, void* ctx) {
 }
 
 uint8_t* skeletonOfWheels(uint8_t* wheels) {
-    __try {
+    PV_TRY {
         auto* entity = reinterpret_cast<void*>(*reinterpret_cast<uintptr_t*>(wheels + 8) & ~uintptr_t(0xF));
-        return entity ? reinterpret_cast<uint8_t* (*)(void*)>(g_game + kSkeletonOf)(entity) : nullptr;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return entity ? reinterpret_cast<PV_WIN64 uint8_t* (*)(void*)>(g_game + kSkeletonOf)(entity) : nullptr;
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
     }
 }
 
-void onWheels(uint8_t* wheels) {
+PV_WIN64 void onWheels(uint8_t* wheels) {
     g_wheels(wheels);
     if (!g_any) return;
     uint8_t* skeleton = skeletonOfWheels(wheels);
@@ -666,9 +666,9 @@ void hold(const Entity& e, std::shared_ptr<const Pose> pose, float weight) {
 }
 
 static void applyDirectGuarded(uint8_t* skeleton, const Pose* pose) {
-    __try {
+    PV_TRY {
         applyHeld(skeleton, pose, 1.0f, true);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 

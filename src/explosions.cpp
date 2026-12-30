@@ -33,8 +33,8 @@ struct Birth {
     double t;
     Vector3 at;
 };
-using Update = void (*)(uint8_t*, float, uint32_t);
-using FireCheck = bool (*)(void*, uint8_t*);
+using Update = PV_WIN64 void (*)(uint8_t*, float, uint32_t);
+using FireCheck = PV_WIN64 bool (*)(void*, uint8_t*);
 
 uint8_t* g_game;
 Update g_update;
@@ -50,30 +50,30 @@ int g_frame = 0;  // counts while rewinding, when g_now stands still
 int& left(uint8_t* explosion) { return *reinterpret_cast<int*>(explosion + kLeft); }
 
 uint8_t* pedComp(uint8_t* entity) {
-    return reinterpret_cast<uint8_t* (*)(uint32_t)>(g_game + kPedComp)(*reinterpret_cast<uint32_t*>(entity + 0x9C));
+    return reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t)>(g_game + kPedComp)(*reinterpret_cast<uint32_t*>(entity + 0x9C));
 }
 
-bool onFireCheck(void* mgr, uint8_t* entity) {
+PV_WIN64 bool onFireCheck(void* mgr, uint8_t* entity) {
     if (entity && !pedComp(entity)) {
         alignas(16) uint8_t iter[16] = {};
-        reinterpret_cast<void (*)(void*, void*)>(g_game + kAttachInit)(iter, entity);
-        uint8_t* list = reinterpret_cast<uint8_t* (*)(void*)>(g_game + kAttachGet)(iter);
+        reinterpret_cast<PV_WIN64 void (*)(void*, void*)>(g_game + kAttachInit)(iter, entity);
+        uint8_t* list = reinterpret_cast<PV_WIN64 uint8_t* (*)(void*)>(g_game + kAttachGet)(iter);
         bool willCrash = false;
         if (list) {
             const uint32_t count = *reinterpret_cast<uint32_t*>(list + 0xC);
             const uint32_t n = count & 0xFFu;
             void* entries = *reinterpret_cast<void**>(list + 0x10);
             for (uint32_t i = 0; i < n; i++) {
-                uint8_t* child = reinterpret_cast<uint8_t* (*)(uint32_t, void*, uint32_t)>(g_game + kAttachAt)(count, entries, i);
+                uint8_t* child = reinterpret_cast<PV_WIN64 uint8_t* (*)(uint32_t, void*, uint32_t)>(g_game + kAttachAt)(count, entries, i);
                 if (!child) continue;
                 uint8_t* comp = pedComp(child);
-                if (comp && reinterpret_cast<void* (*)(void*)>(g_game + kPedSub)(comp)) {
+                if (comp && reinterpret_cast<PV_WIN64 void* (*)(void*)>(g_game + kPedSub)(comp)) {
                     willCrash = true;
                     break;
                 }
             }
         }
-        reinterpret_cast<void (*)(void*)>(g_game + kAttachRelease)(iter);
+        reinterpret_cast<PV_WIN64 void (*)(void*)>(g_game + kAttachRelease)(iter);
         if (willCrash) {
             g_crashesAvoided++;
             return false;
@@ -82,7 +82,7 @@ bool onFireCheck(void* mgr, uint8_t* entity) {
     return g_fireCheck(mgr, entity);
 }
 
-void onUpdate(uint8_t* explosion, float dt, uint32_t index) {
+PV_WIN64 void onUpdate(uint8_t* explosion, float dt, uint32_t index) {
     {
         std::lock_guard<std::mutex> lock(g_lock);
         const auto [it, added] = g_known.try_emplace(explosion);

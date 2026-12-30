@@ -65,7 +65,7 @@ uint32_t hashSubtasks(uint8_t* t, int depth) {
 }
 
 bool readVehicleGuarded(uint8_t* g, const Entity* e, VehicleDoing* out) {
-    __try {
+    PV_TRY {
         auto* veh = reinterpret_cast<uint8_t* (*)(const Entity*)>(g + kEntityOf)(e);
         if (!veh || veh[0x30] != 2) return false;
         auto* comp = reinterpret_cast<uint8_t* (*)(uint32_t)>(g + kVehIntelComp)(*reinterpret_cast<uint32_t*>(veh + 0x9C));
@@ -94,13 +94,13 @@ bool readVehicleGuarded(uint8_t* g, const Entity* e, VehicleDoing* out) {
             }
         }
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
 bool readGuarded(uint8_t* g, const Entity* e, Doing* out) {
-    __try {
+    PV_TRY {
         auto* ped = reinterpret_cast<uint8_t* (*)(const Entity*)>(g + kEntityOf)(e);
         if (!ped || ped[0x30] != 3) return false;
         auto* comp = reinterpret_cast<uint8_t* (*)(uint32_t)>(g + kTaskComp)(*reinterpret_cast<uint32_t*>(ped + 0x9C));
@@ -120,7 +120,7 @@ bool readGuarded(uint8_t* g, const Entity* e, Doing* out) {
         for (int i = 0; i < n && i < 26; i++)
             if (!(running[i] >> 12 & 15) && static_cast<int>(running[i] >> 8 & 15) == out->slot) out->chain += (running[i] >> 16) * 0x9E3779B1u;
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
@@ -128,70 +128,70 @@ bool readGuarded(uint8_t* g, const Entity* e, Doing* out) {
 struct Pool { uint8_t* items; uint32_t stride, capacity, used; };
 
 void* copyGuarded(uint8_t* g, uint8_t* task) {
-    __try {
+    PV_TRY {
         const auto* pool = *reinterpret_cast<Pool**>(g + kTaskPool);
         if (!pool || pool->used > kPoolLimit || task < pool->items || task >= pool->items + static_cast<size_t>(pool->stride) * pool->capacity) return nullptr;
         auto** vtable = *reinterpret_cast<void***>(task);
         if (!vtable || !vtable[4] || vtable[4] == g + kPureCall) return nullptr;
         return reinterpret_cast<void* (*)(void*)>(vtable[4])(task);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
     }
 }
 
 void destroy(void* task) {
-    __try {
+    PV_TRY {
         reinterpret_cast<void (***)(void*, uint32_t)>(task)[0][0](task, 1);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
 bool giveGuarded(uint8_t* g, const Entity* e, void* task) {
-    __try {
+    PV_TRY {
         reinterpret_cast<void (*)(const Entity*, void*, uint32_t, float, float, bool, bool, bool, bool)>(g + kGiveTask)(e, task, kScriptTask, 0, 0, false, false, false, false);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
 bool clearVehT3Guarded(uint8_t* g, const Entity* e) {
-    __try {
+    PV_TRY {
         auto* veh = reinterpret_cast<uint8_t* (*)(const Entity*)>(g + kEntityOf)(e);
         if (!veh || veh[0x30] != 2) return false;
         auto* comp = reinterpret_cast<uint8_t* (*)(uint32_t)>(g + kVehIntelComp)(*reinterpret_cast<uint32_t*>(veh + 0x9C));
         if (!comp || (comp[8] & 1)) return false;
         reinterpret_cast<void (*)(uint8_t*)>(g + kClearVehT3)(comp);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
 bool clearVehT0Guarded(uint8_t* g, const Entity* e) {
-    __try {
+    PV_TRY {
         auto* veh = reinterpret_cast<uint8_t* (*)(const Entity*)>(g + kEntityOf)(e);
         if (!veh || veh[0x30] != 2) return false;
         auto* comp = reinterpret_cast<uint8_t* (*)(uint32_t)>(g + kVehIntelComp)(*reinterpret_cast<uint32_t*>(veh + 0x9C));
         if (!comp || (comp[8] & 1)) return false;
         reinterpret_cast<void (*)(uint8_t*, bool)>(g + kClearVehT0)(comp, true);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
 void resetVehCtrlGuarded(uint8_t* g, const Entity* e) {
-    __try {
+    PV_TRY {
         auto* veh = reinterpret_cast<uint8_t* (*)(const Entity*)>(g + kEntityOf)(e);
         if (!veh || veh[0x30] != 2) return;
         reinterpret_cast<void (*)(uint8_t*)>(g + kResetVehCtrl)(veh);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
 bool setVehTaskGuarded(uint8_t* g, const Entity* e, void* task) {
-    __try {
+    PV_TRY {
         auto* veh = reinterpret_cast<uint8_t* (*)(const Entity*)>(g + kEntityOf)(e);
         if (!veh || veh[0x30] != 2) {
             destroy(task);
@@ -199,7 +199,7 @@ bool setVehTaskGuarded(uint8_t* g, const Entity* e, void* task) {
         }
         void* slot = task;
         return reinterpret_cast<bool (*)(uint8_t*, void**)>(g + kSetVehTask)(veh, &slot);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }

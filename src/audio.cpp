@@ -30,7 +30,7 @@ struct SpinLock {
     void unlock() { flag.clear(std::memory_order_release); }
 };
 
-using CopyChannelFn = void (*)(void*, float*, uint32_t, uint32_t);
+using CopyChannelFn = PV_WIN64 void (*)(void*, float*, uint32_t, uint32_t);
 
 CopyChannelFn g_copyChannel = nullptr;
 uintptr_t g_game = 0;
@@ -55,7 +55,7 @@ void eachTrack(F f) {
         }
 }
 
-void onCopyChannel(void* ring, float* outBuf, uint32_t byteCount, uint32_t channel) {
+PV_WIN64 void onCopyChannel(void* ring, float* outBuf, uint32_t byteCount, uint32_t channel) {
     const uintptr_t from = reinterpret_cast<uintptr_t>(_ReturnAddress()) - g_game;
     g_copyChannel(ring, outBuf, byteCount, channel);
     // The game copies sounds on their way INTO its mix with it too: reversed there, or kept with the output, they crackle.

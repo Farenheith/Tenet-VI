@@ -46,10 +46,10 @@ struct WorldSnap {
     std::vector<ScoreSlot> scores;
 };
 
-using WriteIntFn = void (*)(const StatId*, const int32_t*, const uint64_t*);
-using WriteFloatFn = void (*)(const StatId*, const float*, const uint64_t*);
-using ReadIntFn = int32_t (*)(const StatId*);
-using ReadFloatFn = float (*)(const StatId*);
+using WriteIntFn = PV_WIN64 void (*)(const StatId*, const int32_t*, const uint64_t*);
+using WriteFloatFn = PV_WIN64 void (*)(const StatId*, const float*, const uint64_t*);
+using ReadIntFn = PV_WIN64 int32_t (*)(const StatId*);
+using ReadFloatFn = PV_WIN64 float (*)(const StatId*);
 
 uint8_t* g_game = nullptr;
 WriteIntFn g_setInt = nullptr, g_incInt = nullptr;
@@ -63,20 +63,20 @@ std::atomic<bool> g_replaying{false};
 
 bool readOldInt(const StatId* id, int32_t* out) {
     if (!g_game || !g_hasGetInt || !id) return false;
-    __try {
+    PV_TRY {
         *out = reinterpret_cast<ReadIntFn>(g_game + kGetInt)(id);
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
 bool readOldFloat(const StatId* id, float* out) {
     if (!g_game || !g_hasGetFloat || !id) return false;
-    __try {
+    PV_TRY {
         *out = reinterpret_cast<ReadFloatFn>(g_game + kGetFloat)(id);
         return std::isfinite(*out);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
@@ -88,7 +88,7 @@ void pushEntry(const Entry& e) {
     while (g_log.size() > 4096 || (!g_log.empty() && g_log.front().t < cutoff)) g_log.pop_front();
 }
 
-void onSetInt(const StatId* id, const int32_t* val, const uint64_t* flags) {
+PV_WIN64 void onSetInt(const StatId* id, const int32_t* val, const uint64_t* flags) {
     if (!g_replaying.load(std::memory_order_acquire) && id && val) {
         int32_t oldVal = 0;
         if (readOldInt(id, &oldVal) && oldVal != *val)
@@ -97,13 +97,13 @@ void onSetInt(const StatId* id, const int32_t* val, const uint64_t* flags) {
     g_setInt(id, val, flags);
 }
 
-void onIncInt(const StatId* id, const int32_t* delta, const uint64_t* flags) {
+PV_WIN64 void onIncInt(const StatId* id, const int32_t* delta, const uint64_t* flags) {
     if (!g_replaying.load(std::memory_order_acquire) && id && delta && *delta != 0)
         pushEntry({g_now.load(std::memory_order_relaxed), Op::IncInt, *id, *delta, 0.0f, flags ? *flags : 1ull});
     g_incInt(id, delta, flags);
 }
 
-void onSetFloat(const StatId* id, const float* val, const uint64_t* flags) {
+PV_WIN64 void onSetFloat(const StatId* id, const float* val, const uint64_t* flags) {
     if (!g_replaying.load(std::memory_order_acquire) && id && val && std::isfinite(*val)) {
         float oldVal = 0.0f;
         if (readOldFloat(id, &oldVal) && std::fabs(oldVal - *val) > 1e-6f)
@@ -112,7 +112,7 @@ void onSetFloat(const StatId* id, const float* val, const uint64_t* flags) {
     g_setFloat(id, val, flags);
 }
 
-void onIncFloat(const StatId* id, const float* delta, const uint64_t* flags) {
+PV_WIN64 void onIncFloat(const StatId* id, const float* delta, const uint64_t* flags) {
     if (!g_replaying.load(std::memory_order_acquire) && id && delta && std::isfinite(*delta) && std::fabs(*delta) > 1e-6f)
         pushEntry({g_now.load(std::memory_order_relaxed), Op::IncFloat, *id, 0, *delta, flags ? *flags : 1ull});
     g_incFloat(id, delta, flags);
@@ -121,7 +121,7 @@ void onIncFloat(const StatId* id, const float* delta, const uint64_t* flags) {
 // Reads the behavior/progression integer score slots from the progression object (0xA94B7A8 -> +0x140 -> +0x30/+0x40/+0x50).
 // Each table is an open-addressed hash table of 0x90-byte groups (16 control bytes where 0x80 = empty, then 16 slots of {u32 key, i32 val}).
 int readProgressionScoresGuarded(uint8_t* game, ScoreSlot* out, int cap) {
-    __try {
+    PV_TRY {
         uint8_t* obj = *reinterpret_cast<uint8_t**>(game + kProgressionGlobal);
         if (!obj) return 0;
         uint8_t* sub = *reinterpret_cast<uint8_t**>(obj + 0x140);
@@ -141,17 +141,17 @@ int readProgressionScoresGuarded(uint8_t* game, ScoreSlot* out, int cap) {
             }
         }
         return n;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
 
 bool writeScoreGuarded(int32_t* addr, int32_t val) {
-    __try {
+    PV_TRY {
         if (*addr == val) return false;
         *addr = val;
         return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }

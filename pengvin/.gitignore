@@ -1,0 +1,4 @@
+# Build artifacts
+build/
+# Copied verbatim from SDK/inc at build time (see build.sh)
+include/gen/
