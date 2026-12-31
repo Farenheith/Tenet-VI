@@ -17,6 +17,8 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#include <dlfcn.h>
+
 #include <cstdio>
 #include <exception>
 
@@ -95,6 +97,16 @@ uint64_t spawn_fiber(HMODULE module, void (*entry)()) {
         f.wake_ms = 0;
         f.low = reinterpret_cast<uintptr_t>(f.uc.uc_stack.ss_sp);
         f.high = f.low + kStackLen;
+        // DIAGNOSTIC: name each fiber so a crash's rsp can be mapped back to the script that
+        // owns it. dladdr resolves the entry to its symbol when the build keeps them.
+        {
+            Dl_info di {};
+            const char* name =
+                dladdr(reinterpret_cast<void*>(entry), &di) ? di.dli_sname : nullptr;
+            logf("teb diag: fiber slot=%d stack=[%llx,%llx) entry=%p script=%s", i,
+                 (unsigned long long)f.low, (unsigned long long)f.high,
+                 reinterpret_cast<void*>(entry), name ? name : "(no symbol)");
+        }
         return static_cast<uint64_t>(i) + 1;
     }
     munmap(map, page + kStackLen);
