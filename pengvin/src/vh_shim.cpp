@@ -775,18 +775,16 @@ uint32_t task_token(const pengvin_host_api_t* h, uint64_t type_hash) {
 
 // One create-and-wait cycle: token, async create, pin, poll, verify, unpin.
 //
-// SPAWN IS DORMANT AGAIN (g_spawn_live = false). The TEB restore tried on top of this was a wrong
-// turn, but it bought real information: spawn#1's entity came ALIVE (the create+pin+poll machinery
-// works) — the crash is only the title's stack probe at 0x145647177. Two findings stand:
-//  (1) restoring the home TEB before the drain clobbers the TEB of fibers still suspended inside
-//      their PvTebScope; a fiber that resumes under the home TEB faults (rsp in the fiber's stack,
-//      gs:0x10 = home) — so the TEB cannot be restored globally behind the fibers' backs.
-//  (2) the probe writes the page BELOW gs:0x10 (si_addr = gs:0x10 − 0x1000). With a normal stack
-//      TEB, StackLimit is the bottom and the page below it is the guard — never writable. So it
-//      faults whatever stack's bounds are published. Next angle, UNTESTED: the probe may want the
-//      stack TOP at gs:0x10 (StackBase), not the StackLimit — i.e. the bounds are published the
-//      wrong way round for this probe.
-bool g_spawn_live = false;
+// SPAWN IS LIVE (g_spawn_live = true) on the per-call TEB fix. Root cause of the old crash: the
+// title's __chkstk (0x145647177) probes gs:0x10 and, when the frame would cross the published
+// StackLimit, walks the pages below it. A single PvTebScope spanning the poll's yield went stale —
+// the tick's drain republishes the thread's home bounds, so a fiber resuming under them ran
+// __chkstk with gs:0x10 in a different stack region than its own rsp and walked into a guard page.
+// The fix: every title call in the fiber re-publishes the FIBER's bounds in a scope that dies on
+// the next line (each fiber is self-correcting on every resume, whatever the drain did between),
+// and the drain republishes the thread's home bounds before the unpin. With gs:0x10 matching the
+// stack each call runs on, __chkstk sees target >= gs:0x10 and skips the walk.
+bool g_spawn_live = true;
 
 std::mutex g_unpin_lock;
 std::vector<uint64_t*> g_unpin_queue;  // holders awaiting a deferred unpin; the queue owns them
@@ -820,12 +818,20 @@ bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells
     cells[argc - 1] = token;
     uintptr_t low = 0, high = 0;
     pv::fiber_stack(&low, &high);
-    // A title __chkstk on the fiber's stack must probe the fiber's bounds, not the thread's.
-    const PvTebScope teb(low, high);
     // PengVIn recovers faults of its own calls; a guard here would longjmp out of one.
     const PvUnguarded ung;
     uint64_t results[2] = {0, 0};
-    if (!h->natives.invoke(create_hash, cells, argc, results, 2) || !results[0]) {
+    // The title's __chkstk probes gs:0x10, so EVERY title call below re-publishes the FIBER's
+    // bounds in a scope that dies before the next line. A scope spanning the poll's yield went
+    // stale: the tick's drain republishes the thread's bounds, and a fiber resuming under them
+    // walked __chkstk off its own stack (rsp in the fiber, gs:0x10 = the thread's). Republishing
+    // per call makes each fiber self-correcting on every resume, whatever the drain did between.
+    bool created;
+    {
+        const PvTebScope teb(low, high);
+        created = h->natives.invoke(create_hash, cells, argc, results, 2);
+    }
+    if (!created || !results[0]) {
         if (!g_refused_warned.exchange(true))
             pv::log("spawn: the game refused the create (a pool is full or the model is not "
                     "loaded); Tenet asks again on a later pass");
@@ -842,7 +848,10 @@ bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells
     const uint64_t pin_args[2] = {reinterpret_cast<uint64_t>(holder), task};
     uint64_t pin_rax = 0;
     uint32_t pin_sig = 0;
-    h->memory.call_win64(h->title_base + kTaskPinRva, pin_args, 2, &pin_rax, &pin_sig);
+    {
+        const PvTebScope teb(low, high);
+        h->memory.call_win64(h->title_base + kTaskPinRva, pin_args, 2, &pin_rax, &pin_sig);
+    }
     if ((holder[0] & 0xffffffffu) == 0) {
         free(holder);  // never pinned: nothing to unpin
         if (!g_pin_warned.exchange(true))
@@ -863,9 +872,13 @@ bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells
                 enqueue_unpin(holder);  // the tick unpins it, off this fiber's TEB
                 uint64_t exist_args[2] = {a, b};
                 uint64_t exist_res[1] = {0};
-                const bool alive = (a | b) != 0 && h->natives.invoke(kDoesEntityExist, exist_args,
-                                                                     2, exist_res, 1) &&
-                                   (exist_res[0] & 0xff) != 0;
+                bool exist_invoked = false;
+                if ((a | b) != 0) {
+                    const PvTebScope teb(low, high);
+                    exist_invoked =
+                        h->natives.invoke(kDoesEntityExist, exist_args, 2, exist_res, 1);
+                }
+                const bool alive = exist_invoked && (exist_res[0] & 0xff) != 0;
                 if (trace) pv::logf("spawn#%u: entity alive=%d", n, (int)alive);
                 if (alive) {
                     out->a = a;
