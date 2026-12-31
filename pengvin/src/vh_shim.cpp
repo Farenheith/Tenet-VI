@@ -701,51 +701,19 @@ std::atomic<bool> g_outfit_load_logged{false};
 
 // The collection load is not a native: it is the game function the collection-load script task
 // ends in, and both ViceHook and VISE call it directly (guarded). VISE's 1.0.2.1 profile locates
-// it by this signature (?? = wildcard). The port anchors on the exact 17-byte prefix with the
-// host's find_pattern and then verifies the whole signature, so a build that does not match simply
-// never confirms and the dressing stays off — never a call to a wrong address.
-constexpr uint8_t kOutfitLoadAnchor[] = {
-    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0x89, 0xCE, 0x48,
-    0x8D, 0x0D,
-};
-constexpr uint8_t kOutfitLoadSig[] = {
-    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0x89, 0xCE, 0x48,
-    0x8D, 0x0D,                              // push r14/rsi/rdi/rbx; sub rsp,98; mov esi,ecx; lea
-    0x00, 0x00, 0x00, 0x00,                  //   rcx,[rip+..]          (wildcard)
-    0x4D, 0x89, 0xCE, 0x4C, 0x89, 0xC7, 0x89, 0xD3, 0xE8,  // mov r14,r9; mov r?,r8; mov ebx,edx; call
-    0x00, 0x00, 0x00, 0x00,                  // call rel32              (wildcard)
-    0x89, 0xF1, 0xE8,                        // mov ecx,esi; call
-    0x00, 0x00, 0x00, 0x00,                  // call rel32              (wildcard)
-    0x48, 0x85, 0xC0, 0x74,                  // test rax,rax; je
-    0x00,                                    // je rel8                 (wildcard)
-    0x80, 0x78, 0x7B, 0x01,                  // cmp byte ptr [rax+7B],1
-};
-constexpr uint8_t kOutfitLoadMask[] = {
-    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    0xFF, 0xFF,
-    0x00, 0x00, 0x00, 0x00,
-    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    0x00, 0x00, 0x00, 0x00,
-    0xFF, 0xFF, 0xFF,
-    0x00, 0x00, 0x00, 0x00,
-    0xFF, 0xFF, 0xFF, 0xFF,
-    0x00,
-    0xFF, 0xFF, 0xFF, 0xFF,
-};
-static_assert(sizeof kOutfitLoadAnchor == 17, "anchor is the signature's exact prefix");
-static_assert(sizeof kOutfitLoadSig == 50, "signature length");
-static_assert(sizeof kOutfitLoadMask == 50, "mask parallels the signature");
-constexpr size_t kOutfitLoadLen = sizeof kOutfitLoadSig;
-
-bool outfit_load_matches(uintptr_t at, const pengvin_host_api_t* h) {
-    uint8_t buf[kOutfitLoadLen] = {0};
-    if (!h->memory.read || !h->memory.read(at, buf, kOutfitLoadLen))
-        return false;
-    for (size_t i = 0; i < kOutfitLoadLen; i++)
-        if (kOutfitLoadMask[i] && buf[i] != kOutfitLoadSig[i])
-            return false;
-    return true;
-}
+// it by this IDA signature (?? = wildcard); PengVIn's find_pattern parses that format natively, so
+// the profile's pattern goes in as-is. A build that does not match finds nothing and the dressing
+// stays off — never a call to a wrong address.
+constexpr char kOutfitLoadPat[] =
+    "41 56 56 57 53 48 81 EC 98 00 00 00 89 CE 48 8D 0D "
+    "?? ?? ?? ?? "
+    "4D 89 CE 4C 89 C7 89 D3 E8 "
+    "?? ?? ?? ?? "
+    "89 F1 E8 "
+    "?? ?? ?? ?? "
+    "48 85 C0 74 "
+    "?? "
+    "80 78 7B 01";
 
 uintptr_t find_outfit_load_fn(const pengvin_host_api_t* h) {
     static uintptr_t cached = 0;
@@ -755,24 +723,17 @@ uintptr_t find_outfit_load_fn(const pengvin_host_api_t* h) {
     if (state == 2)
         return 0;
     state = 2;
-    if (!h || !h->memory.find_pattern || !h->memory.read || !h->title_image_size)
+    if (!h || !h->memory.find_pattern || !h->title_image_size)
         return 0;
-    const pengvin_utf8_t pat{static_cast<const uint8_t*>(kOutfitLoadAnchor),
-                             sizeof kOutfitLoadAnchor};
+    const pengvin_utf8_t pat{reinterpret_cast<const uint8_t*>(kOutfitLoadPat),
+                             sizeof kOutfitLoadPat - 1};  // the NUL is not part of the pattern
     const uintptr_t end = h->title_base + h->title_image_size;
-    uintptr_t p = h->title_base;
-    for (int attempt = 0; attempt < 512; attempt++) {
-        if (p + sizeof kOutfitLoadAnchor > end)
-            break;
-        p = h->memory.find_pattern(p, static_cast<size_t>(end - p), pat);
-        if (!p || p + sizeof kOutfitLoadAnchor > end)
-            break;
-        if (outfit_load_matches(p, h)) {
-            cached = p;
-            state = 1;
-            return p;
-        }
-        p += 1;  // an anchor false positive: keep looking for the next hit
+    const uintptr_t p =
+        h->memory.find_pattern(h->title_base, static_cast<size_t>(end - h->title_base), pat);
+    if (p) {
+        cached = p;
+        state = 1;
+        return p;
     }
     if (!g_outfit_warned.exchange(true))
         pv::log("outfit: the collection-load signature was not confirmed in this game build; "
