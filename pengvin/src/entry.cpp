@@ -23,6 +23,9 @@ void tick_cb(uintptr_t /*user*/, uint32_t /*frame*/, double /*dt*/, bool /*playe
     } catch (...) {
         pv::log("the fiber pump threw; scripts stopped");
     }
+    // The title's own script thread, real TEB live: the safe place to unpin the tasks the
+    // fibers deferred (a fiber's guard page sits below the stack the task machinery walks).
+    pv::drain_deferred_unpins();
     pv::swap_draw_queue();
 }
 

@@ -26,6 +26,9 @@ void cancel_fibers(HMODULE module);
 void cancel_all_fibers();
 // Runs every fiber that is due. Called from the tick callback (the script thread).
 void pump_fibers();
+// Unpins the tasks a spawn deferred to the tick (real TEB), off the fiber's guard page.
+// Called from the tick callback, right after pump_fibers.
+void drain_deferred_unpins();
 // From inside a fiber: give the frame back, resuming after at least ms milliseconds.
 void fiber_wait(uint32_t ms);
 // The stack bounds of the fiber the pump is inside right now, 0 outside one.

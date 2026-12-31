@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <math.h>
 #include <mutex>
@@ -774,17 +775,25 @@ uint32_t task_token(const pengvin_host_api_t* h, uint64_t type_hash) {
 
 // One create-and-wait cycle: token, async create, pin, poll, verify, unpin.
 //
-// DORMANT (g_spawn_live = false): the first in-game success of this path crashed the title.
-// The fault (both sessions, same instruction): a small title routine walks pages down from
-// gs:0x10 - 0x1000 — the TEB StackLimit — and while a fiber turn publishes the fiber's bounds
-// there (PvTebScope), that walk lands on the fiber's PROT_NONE guard page (fault address =
-// StackLimit - 0x1000, page-aligned, in both crashes). The trigger was the first spawn that
-// actually completed: the task machinery ran with the fiber's TEB live. The 17:54 build never
-// completed a task (no yield, timeout) and never crashed. Re-landing needs the completion side
-// (unpin, and whatever the task machinery touches) moved off the fiber's TEB — a deferred
-// unpin from the tick callback — plus a per-stage trace on the first spawn so the next crash,
-// if any, names its stage. Until then the spawn answers FALSE and Tenet degrades on its own.
-bool g_spawn_live = false;
+// The unpin of a completed (or timed-out) task is DEFERRED to the tick callback. The first
+// in-game success of this path crashed the title twice (19:15 and 19:16, same instruction):
+// a small title routine walks pages down from gs:0x10 - 0x1000 — the TEB StackLimit — and the
+// unpin ran inside a fiber turn, where PvTebScope publishes the fiber's bounds there, so the
+// walk landed on the fiber's PROT_NONE guard page. The tick callback runs on the title's own
+// script thread with the real TEB, and no fiber guard page sits below that stack, so the
+// deferred unpin is safe there. The holder is heap-allocated (this fiber's stack is long gone
+// by the time the tick runs), queued in g_unpin_queue, and drained by pv::drain_deferred_unpins.
+// The first spawns trace every stage, so a crash that somehow remains names its stage.
+bool g_spawn_live = true;
+
+std::mutex g_unpin_lock;
+std::vector<uint64_t*> g_unpin_queue;  // holders awaiting a deferred unpin; the queue owns them
+std::atomic<uint32_t> g_spawn_n{0};
+
+void enqueue_unpin(uint64_t* holder) {
+    std::lock_guard<std::mutex> lock(g_unpin_lock);
+    g_unpin_queue.push_back(holder);
+}
 
 bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells, size_t argc,
                        Entity* out) {
@@ -794,10 +803,11 @@ bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells
     if (!g_spawn_live) {
         static std::atomic<bool> warned{false};
         if (!warned.exchange(true))
-            pv::log("spawning is dormant on the PengVIn port (its wait path crashed the title "
-                    "once; the fix lands separately); reborn cars, peds and ghosts stay out");
+            pv::log("spawning is dormant on the PengVIn port; reborn cars, peds and ghosts stay out");
         return false;
     }
+    const uint32_t n = ++g_spawn_n;
+    const bool trace = n <= 2;  // the first spawns trace every stage; the rest stay quiet
     const uint32_t token = task_token(h, type_hash);
     if (!token) {
         if (!g_token_warned.exchange(true))
@@ -820,18 +830,25 @@ bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells
         return false;
     }
     const uint64_t task = results[0];
+    if (trace) pv::logf("spawn#%u: created, task %llx", n, (unsigned long long)task);
     const bool on_own_fiber = low != 0;  // fiber_stack zeroed both bounds outside one
-    uint64_t holder[4] = {0, 0, 0, 0};
+    // Heap, not stack: the deferred unpin runs from the tick, long after this fiber's stack
+    // (and this frame) is gone.
+    uint64_t* holder = (uint64_t*)calloc(4, sizeof(uint64_t));
+    if (!holder)
+        return false;
     const uint64_t pin_args[2] = {reinterpret_cast<uint64_t>(holder), task};
     uint64_t pin_rax = 0;
     uint32_t pin_sig = 0;
     h->memory.call_win64(h->title_base + kTaskPinRva, pin_args, 2, &pin_rax, &pin_sig);
     if ((holder[0] & 0xffffffffu) == 0) {
+        free(holder);  // never pinned: nothing to unpin
         if (!g_pin_warned.exchange(true))
             pv::log("spawn: the task could not be pinned to the script thread; reborn entities "
                     "stay out this session");
         return false;
     }
+    if (trace) pv::logf("spawn#%u: pinned", n);
     for (int i = 0; i < kSpawnPolls; i++) {
         uint8_t block[0x40] = {0};
         if (rd_mem(h, task, block, sizeof block)) {
@@ -840,16 +857,14 @@ bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells
                 uint64_t a = 0, b = 0;
                 memcpy(&a, block + 0x28, 8);
                 memcpy(&b, block + 0x30, 8);
-                uint64_t unpin_rax = 0;
-                uint32_t unpin_sig = 0;
-                const uint64_t unpin_args[2] = {reinterpret_cast<uint64_t>(holder), 0};
-                h->memory.call_win64(h->title_base + kTaskUnpinRva, unpin_args, 2, &unpin_rax,
-                                     &unpin_sig);
+                if (trace) pv::logf("spawn#%u: task status %u, deferring the unpin", n, status);
+                enqueue_unpin(holder);  // the tick unpins it, off this fiber's TEB
                 uint64_t exist_args[2] = {a, b};
                 uint64_t exist_res[1] = {0};
                 const bool alive = (a | b) != 0 && h->natives.invoke(kDoesEntityExist, exist_args,
                                                                      2, exist_res, 1) &&
                                    (exist_res[0] & 0xff) != 0;
+                if (trace) pv::logf("spawn#%u: entity alive=%d", n, (int)alive);
                 if (alive) {
                     out->a = a;
                     out->b = b;
@@ -875,10 +890,8 @@ bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells
         if (!yielded && !g_offfiber_warned.exchange(true))
             pv::log("spawn: polled with no fiber to yield; the task may not complete");
     }
-    uint64_t unpin_rax = 0;
-    uint32_t unpin_sig = 0;
-    const uint64_t unpin_args[2] = {reinterpret_cast<uint64_t>(holder), 0};
-    h->memory.call_win64(h->title_base + kTaskUnpinRva, unpin_args, 2, &unpin_rax, &unpin_sig);
+    if (trace) pv::logf("spawn#%u: timed out, deferring the unpin", n);
+    enqueue_unpin(holder);  // the tick unpins it, off this fiber's TEB
     if (!g_timeout_warned.exchange(true))
         pv::log("spawn: the task did not finish within ~5 s; Tenet asks again on a later pass");
     return false;
@@ -983,3 +996,32 @@ BOOL hookRemove(int id) { return pv::hook_remove(id) ? TRUE : FALSE; }
 void unloadHandlerRegister(HMODULE /*module*/, void (*handler)()) { pv::add_unload_handler(handler); }
 
 }  // extern "C"
+
+namespace pv {
+// Unpins the tasks a fiber's spawn deferred, on the title's own script thread (the tick
+// callback), where the real TEB is live and no fiber guard page sits below the stack the task
+// machinery walks. Each holder is freed once its unpin is issued. Defined out here, past the
+// ViceHook extern "C" block: this is a C++ pv:: function, matching its pv_shim.h declaration.
+void drain_deferred_unpins() {
+    std::vector<uint64_t*> due;
+    {
+        std::lock_guard<std::mutex> lock(g_unpin_lock);
+        if (g_unpin_queue.empty())
+            return;
+        due.swap(g_unpin_queue);
+    }
+    const pengvin_host_api_t* h = pv::host();
+    static std::atomic<uint32_t> drains{0};
+    if (++drains <= 3)
+        pv::logf("deferred unpin: %zu task(s) released on the tick thread", due.size());
+    for (uint64_t* holder : due) {
+        uint64_t unpin_rax = 0;
+        uint32_t unpin_sig = 0;
+        const uint64_t unpin_args[2] = {reinterpret_cast<uint64_t>(holder), 0};
+        if (h && h->memory.call_win64)
+            h->memory.call_win64(h->title_base + kTaskUnpinRva, unpin_args, 2, &unpin_rax,
+                                 &unpin_sig);
+        free(holder);
+    }
+}
+}  // namespace pv
