@@ -34,6 +34,10 @@
 #include <set>
 #include <vector>
 
+// Defined in effect_stub.cpp: true while a rewind is running. outfitApply gives up on an outfit
+// load still in flight when this flips, so a dress never runs into the rewind restoring the world.
+namespace effect { bool rewinding(); }
+
 static float to_unit(float v) { return v < -1.f ? -1.f : v > 1.f ? 1.f : v; }
 
 // The three port hooks world.cpp exposes for the entry-hook adapters in pv below.
@@ -1118,6 +1122,8 @@ BOOL outfitApply(Ped ped, uint32_t outfit) {
     //    exactly like ViceHook's outfitApply does before it applies.
     bool ready = false;
     for (int i = 0; i < 300; i++) {
+        if (effect::rewinding())
+            return FALSE;  // a rewind began while the look was loading; the pool remakes the copy
         nativeInit(kHasOutfitRequestLoaded);
         nativePush64(lo);
         nativePush64(hi);
@@ -1133,7 +1139,10 @@ BOOL outfitApply(Ped ped, uint32_t outfit) {
             pv::log("outfit: the appearance request never loaded; the copy stays undressed");
         return FALSE;
     }
-    // 4. Put the request on the ped -- the call the game's own scripts use to dress one.
+    // 4. Put the request on the ped -- but only while the ped is still there and no rewind is
+    //    running to restore the world out from under it.
+    if (effect::rewinding() || !vh::invoke<BOOL>(0xD1F0E9882BD42914ull, ped))
+        return FALSE;
     nativeInit(kApplyOutfitRequestToPed);
     nativePush64(ped.a);
     nativePush64(ped.b);

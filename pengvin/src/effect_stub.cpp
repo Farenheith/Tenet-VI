@@ -484,7 +484,7 @@ void makeCopies() {
             Ped spawn{};
             const BOOL ok = spawnPedOutfit(model, Vector3{at.x, at.y, at.z - 40}, 0, outfit, &spawn);
             if (outfit) outfitRelease(outfit);
-            if (spawn.valid()) {
+            if (spawn.valid() && ok) {
                 c = {};
                 c.ped = spawn;
                 ENTITY::SET_ENTITY_COLLISION(spawn, FALSE, FALSE, FALSE);
@@ -492,6 +492,11 @@ void makeCopies() {
                 ENTITY::SET_ENTITY_INVINCIBLE(spawn, TRUE);
                 PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(spawn, TRUE);
                 made++;
+            } else if (spawn.valid()) {
+                // Spawned but not dressed -- a rewind began while the look was loading, or the game
+                // refused it. Drop it so the pool remakes a dressed copy later, instead of leaving a
+                // bare ped that could end up standing in a trail.
+                ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&spawn));
             }
             if (!ok) {
                 pv::log("rewind effect: the effect could not make a copy of the player");
@@ -517,6 +522,10 @@ void end() {
     pv::logf("rewind effect: the trail fades by itself: %d copies left behind, %s, max %d in sight at once, max alpha %.2f",
              g_leaves, g_toldCopy ? "one came into sight" : "none came into sight", g_maxTrail, g_maxAlpha);
 }
+
+// True while a rewind is running. The copy-dressing script checks this so an outfit load still
+// in flight stops instead of running into the rewind restoring the world underneath it.
+bool rewinding() { return g_running; }
 
 Kind kind() { return g_set.kind; }
 
