@@ -697,6 +697,121 @@ constexpr uint64_t kForceApplyOutfit          = 0x445E49C55E96BD9Eull;  // MISC:
 constexpr uint64_t kForceApplyOutfitOverrides = 0xE8D8030504D180D3ull;  // MISC::_FORCE_APPLY_OUTFIT_AND_OVERRIDES_FROM_COLLECTION_TO_PED
 std::atomic<bool> g_outfit_warned{false};
 std::atomic<bool> g_outfit_apply_logged{false};
+std::atomic<bool> g_outfit_load_logged{false};
+
+// The collection load is not a native: it is the game function the collection-load script task
+// ends in, and both ViceHook and VISE call it directly (guarded). VISE's 1.0.2.1 profile locates
+// it by this signature (?? = wildcard). The port anchors on the exact 17-byte prefix with the
+// host's find_pattern and then verifies the whole signature, so a build that does not match simply
+// never confirms and the dressing stays off — never a call to a wrong address.
+constexpr uint8_t kOutfitLoadAnchor[] = {
+    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0x89, 0xCE, 0x48,
+    0x8D, 0x0D,
+};
+constexpr uint8_t kOutfitLoadSig[] = {
+    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0x89, 0xCE, 0x48,
+    0x8D, 0x0D,                              // push r14/rsi/rdi/rbx; sub rsp,98; mov esi,ecx; lea
+    0x00, 0x00, 0x00, 0x00,                  //   rcx,[rip+..]          (wildcard)
+    0x4D, 0x89, 0xCE, 0x4C, 0x89, 0xC7, 0x89, 0xD3, 0xE8,  // mov r14,r9; mov r?,r8; mov ebx,edx; call
+    0x00, 0x00, 0x00, 0x00,                  // call rel32              (wildcard)
+    0x89, 0xF1, 0xE8,                        // mov ecx,esi; call
+    0x00, 0x00, 0x00, 0x00,                  // call rel32              (wildcard)
+    0x48, 0x85, 0xC0, 0x74,                  // test rax,rax; je
+    0x00,                                    // je rel8                 (wildcard)
+    0x80, 0x78, 0x7B, 0x01,                  // cmp byte ptr [rax+7B],1
+};
+constexpr uint8_t kOutfitLoadMask[] = {
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF,
+    0x00, 0x00, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0x00, 0x00, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF,
+    0x00, 0x00, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF, 0xFF,
+    0x00,
+    0xFF, 0xFF, 0xFF, 0xFF,
+};
+static_assert(sizeof kOutfitLoadAnchor == 17, "anchor is the signature's exact prefix");
+static_assert(sizeof kOutfitLoadSig == 50, "signature length");
+static_assert(sizeof kOutfitLoadMask == 50, "mask parallels the signature");
+constexpr size_t kOutfitLoadLen = sizeof kOutfitLoadSig;
+
+bool outfit_load_matches(uintptr_t at, const pengvin_host_api_t* h) {
+    uint8_t buf[kOutfitLoadLen] = {0};
+    if (!h->memory.read || !h->memory.read(at, buf, kOutfitLoadLen))
+        return false;
+    for (size_t i = 0; i < kOutfitLoadLen; i++)
+        if (kOutfitLoadMask[i] && buf[i] != kOutfitLoadSig[i])
+            return false;
+    return true;
+}
+
+uintptr_t find_outfit_load_fn(const pengvin_host_api_t* h) {
+    static uintptr_t cached = 0;
+    static int state = 0;  // 0 untried, 1 found, 2 confirmed absent
+    if (state == 1)
+        return cached;
+    if (state == 2)
+        return 0;
+    state = 2;
+    if (!h || !h->memory.find_pattern || !h->memory.read || !h->title_image_size)
+        return 0;
+    const pengvin_utf8_t pat{static_cast<const uint8_t*>(kOutfitLoadAnchor),
+                             sizeof kOutfitLoadAnchor};
+    const uintptr_t end = h->title_base + h->title_image_size;
+    uintptr_t p = h->title_base;
+    for (int attempt = 0; attempt < 512; attempt++) {
+        if (p + sizeof kOutfitLoadAnchor > end)
+            break;
+        p = h->memory.find_pattern(p, static_cast<size_t>(end - p), pat);
+        if (!p || p + sizeof kOutfitLoadAnchor > end)
+            break;
+        if (outfit_load_matches(p, h)) {
+            cached = p;
+            state = 1;
+            return p;
+        }
+        p += 1;  // an anchor false positive: keep looking for the next hit
+    }
+    if (!g_outfit_warned.exchange(true))
+        pv::log("outfit: the collection-load signature was not confirmed in this game build; "
+                "dressed copies stay off (the force-apply alone is accepted but does not dress)");
+    return 0;
+}
+
+// Calls the load function: (collection, owner = 6, on_loaded, on_failed). The two callbacks are
+// 32-byte delegates the game copies; all-zero means none. A host Win64 call, so PvUnguarded (PengVIn
+// recovers its own faults) and PvTebScope (re-publish the fiber bounds for __chkstk), exactly like
+// the spawn pin/unpin calls. Returns whether the game took the request.
+bool outfit_load_collection(uint32_t collection) {
+    const pengvin_host_api_t* h = pv::host();
+    const uintptr_t fn = find_outfit_load_fn(h);
+    if (!fn || !h->memory.call_win64)
+        return false;
+    uintptr_t low = 0, high = 0;
+    pv::fiber_stack(&low, &high);
+    alignas(32) uint8_t on_loaded[32] = {0};
+    alignas(32) uint8_t on_failed[32] = {0};
+    uint64_t args[4] = {collection, 6,
+                        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(on_loaded)),
+                        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(on_failed))};
+    uint64_t rax = 0;
+    uint32_t signal = 0;
+    bool ok = false;
+    {
+        const PvUnguarded ung;
+        const PvTebScope teb(low, high);
+        ok = h->memory.call_win64(fn, args, 4, &rax, &signal);
+    }
+    if (!ok || signal != 0) {
+        if (!g_outfit_warned.exchange(true))
+            pv::logf("outfit: the collection-load call faulted (signal %u); dressed copies stay off",
+                     signal);
+        return false;
+    }
+    return (rax & 0xff) != 0;
+}
 
 uint64_t f32bits(float v) {
     uint32_t u = 0;
@@ -1025,10 +1140,13 @@ BOOL outfitApply(Ped ped, uint32_t outfit) {
         return FALSE;
     }
     // The collection's look only goes on a ped once the game has loaded it. ViceHook waits for
-    // that load through a loader it calls directly; here the force-apply native (the one ViceHook's
-    // own compat drives, same cells) is run as-is and the result logged, so one in-game run says
-    // whether the missing piece is the load step. The AND_OVERRIDES variant is left out until its
-    // signature is confirmed — a wrong-signature native call is a crash, not a test.
+    // that load through a loader it calls directly; the port calls the same game function (the one
+    // the collection-load task ends in), guarded, then force-applies. If the build does not match
+    // the signature the load is skipped and the copy stays as it was — never a wrong-address call.
+    const bool loaded = outfit_load_collection(outfit);
+    if (!g_outfit_load_logged.exchange(true))
+        pv::logf("outfit: collection load - %s (collection %08x)",
+                 loaded ? "the game took it" : "not taken, or not found in this build", outfit);
     const BOOL applied = vh::invoke<BOOL>(kForceApplyOutfit, outfit, 0, ped, 0);
     if (!g_outfit_apply_logged.exchange(true))
         pv::logf("outfit: dress-a-copy - the game %s the force-apply (collection %08x)",
