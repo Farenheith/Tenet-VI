@@ -24,7 +24,6 @@
 #include "pv_shim.h"
 #include "poses.h"
 #include "vk_effect.h"
-#include "grade_spv.h"
 
 #include <algorithm>
 #include <atomic>
@@ -46,14 +45,11 @@ uint64_t g_probe_handle = 0;
 
 void probe_frame(uintptr_t /*user*/, const pengvin_pre_upscale_frame_t* f) {
     const uint64_t n = ++g_probe_calls;
-    // First hook call of the session: prove the Vulkan path by creating (and destroying) a shader
-    // module from our SPIR-V. Runs once, before anything else, so the log says early whether the
-    // faithful effect can be built on this device at all.
-    static std::atomic_bool vk_tried{false};
-    bool fresh = false;
-    if (vk_tried.compare_exchange_strong(fresh, true))
-        vkeffect::probe(f->device, reinterpret_cast<uintptr_t>(f->get_device_proc_addr),
-                        grade_spv, grade_spv_bytes);
+    // Every hook call draws the tint. tint_frame builds the pipeline on the first call and reuses
+    // it after; it is fail-safe — if anything is missing it logs and leaves the frame untouched.
+    vkeffect::tint_frame(f->device, reinterpret_cast<uintptr_t>(f->get_device_proc_addr),
+                         reinterpret_cast<uintptr_t>(f->cmd), f->color_image,
+                         f->color_width, f->color_height);
     if (n > 3 && n % 600 != 0)
         return;  // the first few calls, then about one log per ten seconds
     pv::logf("pre_upscale probe #%llu: size=%u device=%p physical=%p cmd=%p color=%llu %ux%u "

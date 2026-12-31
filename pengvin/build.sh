@@ -20,8 +20,9 @@ cp SDK/inc/natives.h SDK/inc/types.h SDK/inc/nativecaller.h pengvin/include/gen/
 # stream of 32-bit words, so it is emitted as `unsigned int` (naturally aligned for pCode).
 glslc -O pengvin/shaders/fullscreen.vert -o pengvin/build/fullscreen.spv
 glslc -O pengvin/shaders/grade.frag -o pengvin/build/grade.spv
+glslc -O pengvin/shaders/tint.frag -o pengvin/build/tint.spv
 python3 - <<'PY'
-for name in ("fullscreen", "grade"):
+for name in ("fullscreen", "grade", "tint"):
     data = open("pengvin/build/%s.spv" % name, "rb").read()
     assert len(data) % 4 == 0, name
     words = ",".join(str(int.from_bytes(data[i:i + 4], "little")) for i in range(0, len(data), 4))
