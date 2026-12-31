@@ -328,22 +328,11 @@ bool overlay_provider(uintptr_t /*user*/, uint32_t w, uint32_t h, pengvin_extern
         }
     }
 
-    // The copies: the halo first, over every one, then the dim body, so no body cuts a halo.
-    for (int pass = 0; pass < 2; pass++) {
-        const bool halo = pass == 0;
-        for (const Copy2& c : st.copies) {
-            const float a = c.colour[3] * (halo ? 0.30f : 0.90f);
-            if (a <= 0.004f) continue;
-            float sr = c.colour[0], sg = c.colour[1], sb = c.colour[2];
-            if (halo) {
-                sr += (1.f - sr) * 0.35f, sg += (1.f - sg) * 0.35f, sb += (1.f - sb) * 0.35f;
-            } else {
-                sr *= 0.32f, sg *= 0.32f, sb *= 0.32f;
-            }
-            for (int i = 0; i < c.n; i++)
-                drawCapsule(px, (int)w, (int)h, c.caps[i], sr, sg, sb, a, halo ? 1.8f : 1.f);
-        }
-    }
+    // The capsule trail copies are removed: they read as faceted little men, not the player, and
+    // the user would rather have the wave alone than capsule figures. Faithful copies need a
+    // spawned ped (blocked on the spawn fix), so the overlay is the wave and nothing else now.
+    // The trail recording and capsule projection in frame() stay put — harmless, and the pose
+    // data is what real copies will draw from when the spawn is re-landed.
 
     out->width = w;
     out->height = h;
