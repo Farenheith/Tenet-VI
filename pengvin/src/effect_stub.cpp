@@ -22,6 +22,7 @@
 #include "natives.h"
 #include "effect.h"
 #include "pv_shim.h"
+#include "poses.h"
 
 #include <algorithm>
 #include <atomic>
@@ -96,8 +97,9 @@ void load() {
 }
 
 // ---- the trail: states left behind, aged and shown, exactly as upstream keeps them ----
-// (minus the entities: an overlay copy is drawn from its recorded pose, so there is nothing
-// to spawn, to place under the ground, or to set the alpha of)
+// Each copy is a spawned ped of the player's model, held in its recorded pose: the pool makes
+// them below the world, a rewind puts one in the trail, and the game draws it. The overlay's 2D
+// capsules (k3DCopies off) are the fallback.
 
 constexpr int kCapsules = 15;
 struct Limb { uint16_t a, b; float ra, rb; };
@@ -109,6 +111,7 @@ constexpr Limb kLimbs[kCapsules] = {
     {2, 3, 0.105f, 0.080f}, {3, 4, 0.075f, 0.070f}, {38, 39, 0.105f, 0.080f}, {39, 40, 0.075f, 0.070f}};
 
 struct Copy {
+    Ped ped{};  // the spawned ped: waits below the world, or stands in the trail pose
     State then;
     double age = -1;  // seconds since it was left behind, under 0: not in use
     bool shown = false;
@@ -120,21 +123,52 @@ Vector3 g_last{};
 bool g_placed = false, g_running = false;
 float g_world = 0;  // how far the world's colour has come in
 
-// The next one left behind: a free copy, or the one that has been there the longest.
+// The copies are spawned peds of the player's model, held in their recorded pose and drawn by
+// the game itself. Flip to false for the overlay's 2D capsules (the fallback).
+constexpr bool k3DCopies = true;
+
+// Out of sight is underground: place() is the only thing that moves a copy ped, to its recorded
+// state when it shows and to below the world when it does not.
+void place(const Copy& c, bool show) {
+    Vector3 at = c.then.pos;
+    if (!show) at.z -= 40;
+    ENTITY::SET_ENTITY_COORDS_NO_OFFSET(c.ped, at, FALSE, FALSE, FALSE, 0.0f);
+}
+void hide(Copy& c) {
+    c.age = -1;
+    if (c.shown && c.ped.valid() && ENTITY::DOES_ENTITY_EXIST(c.ped)) place(c, false);
+    c.shown = false;
+}
+void removeCopy(Copy& c) {
+    if (c.ped.valid() && ENTITY::DOES_ENTITY_EXIST(c.ped)) ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&c.ped));
+    c = {};
+}
+
+// The next one left behind: a copy ped that exists (the pool's), preferring a free one or the
+// one that has been there the longest. It is moved out of the ground and turned to the recorded
+// rotation; frame() holds its recorded pose.
 void leave(int count, const State& then, float life, float clear) {
     Copy* best = nullptr;
     for (int i = 0; i < count; i++) {
         Copy& c = g_copies[i];
-        if (c.age < 0) { best = &c; break; }
-        if (!best || c.age > best->age) best = &c;
+        if (!c.ped.valid() || !ENTITY::DOES_ENTITY_EXIST(c.ped)) continue;
+        if (!best || (best->age >= 0 && (c.age < 0 || c.age > best->age))) best = &c;
     }
     if (!best) return;
+    static bool told = false;
+    if (!told) {
+        told = true;
+        pv::logf("rewind effect: the first copy ped %llx:%llx is placed at %.1f %.1f %.1f",
+                 static_cast<unsigned long long>(best->ped.a), static_cast<unsigned long long>(best->ped.b),
+                 best->then.pos.x, best->then.pos.y, best->then.pos.z);
+    }
     best->then = then;
     best->age = 0;
     best->life = life;
     best->clear = clear;
     best->seen = 0;
-    best->shown = false;
+    place(*best, best->shown = false);
+    ENTITY::SET_ENTITY_ROTATION(best->ped, then.rot, 2, TRUE);
 }
 
 // Those in sight, a frame older. HERE: where what they are copies of is.
@@ -145,9 +179,9 @@ std::vector<Copy*> grow(int count, const Vector3& here, bool on, double dt) {
         if (c.age < 0) continue;
         c.age += dt;
         // Without the colour around them they would stand there as real ones.
-        if (c.age > c.life || !on || g_world <= 0) { c.age = -1; c.shown = false; continue; }
+        if (c.age > c.life || !on || g_world <= 0 || !ENTITY::DOES_ENTITY_EXIST(c.ped)) { hide(c); continue; }
         const bool show = distance(c.then.pos, here) > c.clear;
-        if (show != c.shown) { c.shown = show; c.seen = 0; }
+        if (show != c.shown) place(c, c.shown = show), c.seen = 0;
         c.seen += static_cast<float>(dt);
         if (show) trail.push_back(&c);
     }
@@ -421,7 +455,48 @@ void uninstall() {
     }
 }
 
-void makeCopies() {}  // an overlay copy is drawn from its recorded pose: there is nothing to make
+// Making a ped waits for the game: in a script of its own, so that the recording goes on. They
+// then wait, unseen, below the world, until a rewind puts one in the trail.
+void makeCopies() {
+    uint64_t dressed = 0;
+    double again = 0;
+    for (;; WAIT(250)) {
+        const Ped me = PLAYER::PLAYER_PED_ID();
+        const double t = GetTickCount64() / 1000.0;
+        if (g_running || !me.valid() || ENTITY::IS_ENTITY_DEAD(me) || PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE) || t < again) continue;
+        const uint64_t model = vh::invoke<uint64_t>(0x6DEF2C9A2589560Cull, me);
+        int made = 0;
+        for (int i = 0; i < kMostCopies && !g_running; i++) {
+            Copy& c = g_copies[i];
+            const bool there = c.ped.valid() && ENTITY::DOES_ENTITY_EXIST(c.ped);
+            if (there && (model != dressed || i >= g_set.copies) && c.age < 0) {
+                removeCopy(c);
+            } else if (there) continue;
+            if (i >= g_set.copies || c.age >= 0) continue;
+            const Vector3 at = ENTITY::GET_ENTITY_COORDS(me, TRUE);
+            Ped spawn{};
+            const BOOL ok = spawnPed(model, Vector3{at.x, at.y, at.z - 40}, 0, &spawn);
+            if (spawn.valid()) {
+                c = {};
+                c.ped = spawn;
+                ENTITY::SET_ENTITY_COLLISION(spawn, FALSE, FALSE, FALSE);
+                ENTITY::FREEZE_ENTITY_POSITION(spawn, TRUE);
+                ENTITY::SET_ENTITY_INVINCIBLE(spawn, TRUE);
+                PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(spawn, TRUE);
+                made++;
+            }
+            if (!ok) {
+                pv::log("rewind effect: the effect could not make a copy of the player");
+                again = t + 10;
+                break;
+            }
+        }
+        if (made > 0)
+            pv::logf("rewind effect: the pool made %d copy peds of the player, model %llx", made,
+                     static_cast<unsigned long long>(model));
+        dressed = model;
+    }
+}
 
 void begin() {
     load();
@@ -435,7 +510,10 @@ void end() {
 
 Kind kind() { return g_set.kind; }
 
-bool owns(const Entity& /*e*/) { return false; }  // no entity is a copy: nothing is made
+bool owns(const Entity& e) {
+    for (const Copy& c : g_copies) if (c.ped.valid() && c.ped == e) return true;
+    return false;
+}  // one of the copies: never recorded
 
 void seeFrom(const Vector3& pos, const Vector3& rot, float fov) { g_lens = Lens{pos, rot, fov}; }
 
@@ -449,6 +527,10 @@ void frame(Ped player, const State* then, const State* car, double dt) {
     }
     const Vector3 here = then ? then->pos : ENTITY::GET_ENTITY_COORDS(player, TRUE);
     std::vector<Copy*> trail = grow(g_set.copies, here, on, dt);
+
+    // Hold the recorded pose on every copy ped in use. The rewind calls poses::show() right
+    // after frame(), and that is what makes them take it.
+    for (const Copy& c : g_copies) if (c.age >= 0 && c.ped.valid()) poses::hold(c.ped, c.then.pose, 1);
 
     OvState st;
     st.active = g_world > 0.001f || !trail.empty();
@@ -536,6 +618,17 @@ void frame(Ped player, const State* then, const State* car, double dt) {
                 }
             }
             if (c2.n > 0 && c2.colour[3] > 0.004f) st.copies.push_back(c2);
+        }
+        if (k3DCopies) {
+            // The peds are the copies now: the game draws them, so drop the 2D capsules the loop
+            // above just built and fade the peds instead, with the same curve.
+            st.copies.clear();
+            for (Copy* c : trail) {
+                float col[4];
+                paintCopy(*c, col);
+                if (c->ped.valid() && ENTITY::DOES_ENTITY_EXIST(c->ped))
+                    ENTITY::SET_ENTITY_ALPHA(c->ped, static_cast<int>(col[3] * 255), FALSE);
+            }
         }
     }
     {
