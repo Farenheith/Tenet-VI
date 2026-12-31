@@ -693,8 +693,9 @@ std::atomic<bool> g_offfiber_warned {false};
 constexpr uint64_t kRequestOutfitCollection   = 0xF3C87E2F9F2FF6B1ull;  // MISC::_REQUEST_OUTFIT_COLLECTION
 constexpr uint64_t kCopyPedOutfitToCollection = 0xB50C7619AE6B8700ull;  // MISC::_COPY_PED_OUTFIT_TO_COLLECTION
 constexpr uint64_t kReleaseOutfitCollection   = 0x8D7FC24751107432ull;  // MISC::_RELEASE_OUTFIT_COLLECTION
-constexpr uint64_t kForceApplyOutfit          = 0x445E49C55E96BD9Eull;  // MISC::_FORCE_APPLY_OUTFIT_FROM_COLLECTION_TO_PED
-constexpr uint64_t kForceApplyOutfitOverrides = 0xE8D8030504D180D3ull;  // MISC::_FORCE_APPLY_OUTFIT_AND_OVERRIDES_FROM_COLLECTION_TO_PED
+constexpr uint64_t kGetAppearanceOfOutfitCollection = 0xAFA09F8BEEEE7FB7ull;  // (u32 coll) -> request (u64 lo, u32 hi)
+constexpr uint64_t kHasOutfitRequestLoaded          = 0xFCB8DFE9665755DBull;  // (lo, hi) -> b; the load poll
+constexpr uint64_t kApplyOutfitRequestToPed         = 0x33E80177B03DA5B6ull;  // (ped, lo, hi, false) -> b; dresses the ped
 std::atomic<bool> g_outfit_warned{false};
 std::atomic<bool> g_outfit_apply_logged{false};
 std::atomic<bool> g_outfit_load_logged{false};
@@ -1095,24 +1096,52 @@ uint32_t outfitSave(Ped ped) {
 BOOL outfitApply(Ped ped, uint32_t outfit) {
     if (!ped.valid() || outfit == 0 || (outfit & 0xFFFFu) == 0xFFFFu)
         return FALSE;
-    if (!nativeExists(kForceApplyOutfit)) {
+    // 1. Load the collection's look: the guarded game call the collection-load task ends in (the
+    //    same one ViceHook and VISE use). Not a native -- see outfit_load_collection above.
+    const bool load_taken = outfit_load_collection(outfit);
+    // 2. Ask the game for the collection's look: a 12-byte request, carried as (lo u64, hi u32).
+    nativeInit(kGetAppearanceOfOutfitCollection);
+    nativePush64(outfit);
+    uint64_t* req = nativeCall();
+    const uint64_t lo = req[0];
+    const uint32_t hi = static_cast<uint32_t>(req[1]);
+    if (!g_outfit_apply_logged.exchange(true))
+        pv::logf("outfit: dress-a-copy - load %s, appearance request lo=%016llx hi=%08x",
+                 load_taken ? "took it" : "not taken",
+                 static_cast<unsigned long long>(lo), hi);
+    if (lo == 0 && hi == 0) {
         if (!g_outfit_warned.exchange(true))
-            pv::log("outfit: this game build lacks the outfit-apply native; the copies stay undressed");
+            pv::log("outfit: the collection gave no appearance request; the copy stays undressed");
         return FALSE;
     }
-    // The collection's look only goes on a ped once the game has loaded it. ViceHook waits for
-    // that load through a loader it calls directly; the port calls the same game function (the one
-    // the collection-load task ends in), guarded, then force-applies. If the build does not match
-    // the signature the load is skipped and the copy stays as it was — never a wrong-address call.
-    const bool loaded = outfit_load_collection(outfit);
-    if (!g_outfit_load_logged.exchange(true))
-        pv::logf("outfit: collection load - %s (collection %08x)",
-                 loaded ? "the game took it" : "not taken, or not found in this build", outfit);
-    const BOOL applied = vh::invoke<BOOL>(kForceApplyOutfit, outfit, 0, ped, 0);
-    if (!g_outfit_apply_logged.exchange(true))
-        pv::logf("outfit: dress-a-copy - the game %s the force-apply (collection %08x)",
-                 applied ? "ACCEPTED" : "REFUSED", outfit);
-    return applied;
+    // 3. The load is async: wait a few frames for the game to ready the request (~5 s at most),
+    //    exactly like ViceHook's outfitApply does before it applies.
+    bool ready = false;
+    for (int i = 0; i < 300; i++) {
+        nativeInit(kHasOutfitRequestLoaded);
+        nativePush64(lo);
+        nativePush64(hi);
+        uint64_t* r = nativeCall();
+        if ((r[0] & 0xff) != 0) {
+            ready = true;
+            break;
+        }
+        pv::fiber_wait(16);
+    }
+    if (!ready) {
+        if (!g_outfit_warned.exchange(true))
+            pv::log("outfit: the appearance request never loaded; the copy stays undressed");
+        return FALSE;
+    }
+    // 4. Put the request on the ped -- the call the game's own scripts use to dress one.
+    nativeInit(kApplyOutfitRequestToPed);
+    nativePush64(ped.a);
+    nativePush64(ped.b);
+    nativePush64(lo);
+    nativePush64(hi);
+    nativePush64(0);  // false
+    uint64_t* r = nativeCall();
+    return ((r[0] & 0xff) != 0) ? TRUE : FALSE;
 }
 
 void outfitRelease(uint32_t outfit) {
