@@ -1141,7 +1141,10 @@ BOOL outfitApply(Ped ped, uint32_t outfit) {
     nativePush64(hi);
     nativePush64(0);  // false
     uint64_t* r = nativeCall();
-    return ((r[0] & 0xff) != 0) ? TRUE : FALSE;
+    const BOOL applied = ((r[0] & 0xff) != 0) ? TRUE : FALSE;
+    if (!applied && !g_outfit_warned.exchange(true))
+        pv::log("outfit: the request loaded but applying it to the ped returned 0");
+    return applied;
 }
 
 void outfitRelease(uint32_t outfit) {
