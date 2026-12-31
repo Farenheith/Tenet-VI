@@ -42,6 +42,25 @@ void capture_tick_teb();
 void restore_tick_teb();
 // Diagnostic: the live TEB's StackLimit (gs:0x10) right now — what a title __chkstk probes.
 uintptr_t teb_stack_limit_now();
+// Runs a block of title calls (the deferred unpin) on the script thread's home TEB bounds and
+// then PUTS BACK whatever bounds were live before. The old restore_tick_teb forced home and
+// left it there — but the non-home bounds the drain kept finding were NOT the port's fiber
+// stacks (those are published and restored per turn); they were bounds the TITLE itself had set
+// in the TEB for its own task stack. Clobbering them with home made the title's own __chkstk
+// walk, back on its task stack, probe into a guard page. Scoping home to just the unpin and
+// restoring after keeps the unpin safe and leaves the title's bounds intact for its continuations.
+class HomeTebScope {
+public:
+    HomeTebScope();
+    ~HomeTebScope();
+    HomeTebScope(const HomeTebScope&) = delete;
+    HomeTebScope& operator=(const HomeTebScope&) = delete;
+
+private:
+    bool m_active = false;
+    uintptr_t m_teb = 0;
+    uintptr_t m_prev_base = 0, m_prev_limit = 0;
+};
 
 // ---- draw queue (normalized 0..1, rendered on the overlay) ----------------------------------------
 

@@ -1046,17 +1046,22 @@ void drain_deferred_unpins() {
     static std::atomic<uint32_t> drains{0};
     if (++drains <= 3)
         pv::logf("deferred unpin: %zu task(s) released on the tick thread", due.size());
-    // A fiber that yielded inside its PvTebScope left the thread TEB on that fiber's stack; put
-    // the script thread's home bounds back before the title's stack-zeroing walk runs.
-    pv::restore_tick_teb();
-    for (uint64_t* holder : due) {
-        uint64_t unpin_rax = 0;
-        uint32_t unpin_sig = 0;
-        const uint64_t unpin_args[2] = {reinterpret_cast<uint64_t>(holder), 0};
-        if (h && h->memory.call_win64)
-            h->memory.call_win64(h->title_base + kTaskUnpinRva, unpin_args, 2, &unpin_rax,
-                                 &unpin_sig);
-        free(holder);
+    // Scope the script thread's home TEB bounds around the unpin — the title's stack-zeroing
+    // walk needs bounds that match the stack it runs on — then PUT BACK whatever bounds were live
+    // before. The old restore_tick_teb forced home and left it there, but the non-home bounds the
+    // drain kept finding were the TITLE's own task-stack bounds (not the port's fiber stacks):
+    // clobbering them made the title's walk fault when it returned to its task stack.
+    {
+        const pv::HomeTebScope home_teb;
+        for (uint64_t* holder : due) {
+            uint64_t unpin_rax = 0;
+            uint32_t unpin_sig = 0;
+            const uint64_t unpin_args[2] = {reinterpret_cast<uint64_t>(holder), 0};
+            if (h && h->memory.call_win64)
+                h->memory.call_win64(h->title_base + kTaskUnpinRva, unpin_args, 2, &unpin_rax,
+                                     &unpin_sig);
+            free(holder);
+        }
     }
 }
 }  // namespace pv

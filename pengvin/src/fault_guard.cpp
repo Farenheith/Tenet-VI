@@ -281,6 +281,48 @@ uintptr_t teb_stack_limit_now() {
         return 0;
     return reinterpret_cast<uintptr_t*>(teb)[2];
 }
+
+HomeTebScope::HomeTebScope() {
+    if (!g_home_teb_captured)
+        return;
+    uintptr_t teb = live_teb();
+    if (!teb)
+        return;
+    auto* tib = reinterpret_cast<uintptr_t*>(teb);
+    if (tib[6] != teb)
+        return;  // not a TEB we may touch
+    m_teb = teb;
+    m_prev_base = tib[1];
+    m_prev_limit = tib[2];
+    if (tib[1] != g_home_teb_base || tib[2] != g_home_teb_limit) {
+        // The TEB holds bounds that are not the script thread's home. These are not the port's
+        // fiber stacks (published and restored per turn) — the title set them for its own task
+        // stack. Note them (capped) so a crash log can confirm it, then scope home for the unpin
+        // and put these back on destruction.
+        static int s_diag = 0;
+        if (s_diag < 6) {
+            s_diag++;
+            pv::logf("teb: the drain found the TEB on title-set bounds (StackBase=%llx "
+                     "StackLimit=%llx; home %llx/%llx) — the unpin runs on home and these go back "
+                     "after, so the title's own task walk does not fault",
+                     (unsigned long long)tib[1], (unsigned long long)tib[2],
+                     (unsigned long long)g_home_teb_base, (unsigned long long)g_home_teb_limit);
+        }
+    }
+    tib[1] = g_home_teb_base;
+    tib[2] = g_home_teb_limit;
+    m_active = true;
+}
+
+HomeTebScope::~HomeTebScope() {
+    if (!m_active || !m_teb)
+        return;
+    auto* tib = reinterpret_cast<uintptr_t*>(m_teb);
+    if (tib[6] == m_teb) {  // still our TEB
+        tib[1] = m_prev_base;
+        tib[2] = m_prev_limit;
+    }
+}
 }  // namespace pv
 
 // ---- the C surface ------------------------------------------------------------------------------------
