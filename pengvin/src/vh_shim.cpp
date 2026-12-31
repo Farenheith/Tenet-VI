@@ -21,6 +21,7 @@
 //   logLine / memRead              host->log / host->memory.read
 //   unloadHandlerRegister          run from the shutdown callback
 #include "pv_shim.h"
+#include "nativecaller.h"
 
 #include <atomic>
 #include <cmath>
@@ -688,6 +689,15 @@ std::atomic<bool> g_refused_warned {false};
 std::atomic<bool> g_timeout_warned {false};
 std::atomic<bool> g_offfiber_warned {false};
 
+// Outfit-collection natives (game hashes; the port's natives.h names only a couple of these).
+constexpr uint64_t kRequestOutfitCollection   = 0xF3C87E2F9F2FF6B1ull;  // MISC::_REQUEST_OUTFIT_COLLECTION
+constexpr uint64_t kCopyPedOutfitToCollection = 0xB50C7619AE6B8700ull;  // MISC::_COPY_PED_OUTFIT_TO_COLLECTION
+constexpr uint64_t kReleaseOutfitCollection   = 0x8D7FC24751107432ull;  // MISC::_RELEASE_OUTFIT_COLLECTION
+constexpr uint64_t kForceApplyOutfit          = 0x445E49C55E96BD9Eull;  // MISC::_FORCE_APPLY_OUTFIT_FROM_COLLECTION_TO_PED
+constexpr uint64_t kForceApplyOutfitOverrides = 0xE8D8030504D180D3ull;  // MISC::_FORCE_APPLY_OUTFIT_AND_OVERRIDES_FROM_COLLECTION_TO_PED
+std::atomic<bool> g_outfit_warned{false};
+std::atomic<bool> g_outfit_apply_logged{false};
+
 uint64_t f32bits(float v) {
     uint32_t u = 0;
     memcpy(&u, &v, 4);
@@ -972,6 +982,67 @@ BOOL spawnPed(uint64_t modelKey, Vector3 pos, float heading, Ped* out) {
         0,  // the type token, filled in by spawn_create_wait
     };
     return spawn_create_wait(kCreatePed, kTaskTypePed, cells, 14, out) ? TRUE : FALSE;
+}
+
+// ---- Outfits (ViceHook API): the game's own collection natives, driven from a script fiber ----
+// outfitSave copies what a ped wears into an outfit collection; outfitApply puts a saved collection
+// on a ped; spawnPedOutfit is spawnPed + outfitApply. The game does the work; these only drive its
+// natives (the mechanism ViceHook and VISE use). The apply step is the uncertain one: ViceHook waits
+// for the game to load the collection through a loader it calls directly; here the force-apply
+// natives are tried and the result logged, so one in-game run says whether a load step is missing.
+
+uint32_t outfitSave(Ped ped) {
+    if (!ped.valid())
+        return 0;
+    if (!nativeExists(kRequestOutfitCollection) || !nativeExists(kCopyPedOutfitToCollection)) {
+        if (!g_outfit_warned.exchange(true))
+            pv::log("outfit: this game build lacks the outfit-collection natives; the copies stay undressed");
+        return 0;
+    }
+    const uint64_t raw = vh::invoke<uint64_t>(kRequestOutfitCollection);
+    const uint32_t coll = static_cast<uint32_t>(raw & 0xFFFFFFFFull);
+    if (coll == 0 || (coll & 0xFFFFu) == 0xFFFFu) {
+        if (!g_outfit_warned.exchange(true))
+            pv::logf("outfit: the game gave no collection for the look (raw %llx)",
+                     static_cast<unsigned long long>(raw));
+        return 0;
+    }
+    if (!vh::invoke<BOOL>(kCopyPedOutfitToCollection, ped, coll)) {
+        vh::invoke<BOOL>(kReleaseOutfitCollection, coll);
+        if (!g_outfit_warned.exchange(true))
+            pv::log("outfit: the game refused to copy the ped's look into the collection");
+        return 0;
+    }
+    return coll;
+}
+
+BOOL outfitApply(Ped ped, uint32_t outfit) {
+    if (!ped.valid() || outfit == 0 || (outfit & 0xFFFFu) == 0xFFFFu)
+        return FALSE;
+    if (!nativeExists(kForceApplyOutfit)) {
+        if (!g_outfit_warned.exchange(true))
+            pv::log("outfit: this game build lacks the outfit-apply native; the copies stay undressed");
+        return FALSE;
+    }
+    // The collection's look only goes on a ped once the game has loaded it. ViceHook waits for
+    // that load through a loader it calls directly; here the force-apply native (the one ViceHook's
+    // own compat drives, same cells) is run as-is and the result logged, so one in-game run says
+    // whether the missing piece is the load step. The AND_OVERRIDES variant is left out until its
+    // signature is confirmed — a wrong-signature native call is a crash, not a test.
+    const BOOL applied = vh::invoke<BOOL>(kForceApplyOutfit, outfit, 0, ped, 0);
+    if (!g_outfit_apply_logged.exchange(true))
+        pv::logf("outfit: dress-a-copy - the game %s the force-apply (collection %08x)",
+                 applied ? "ACCEPTED" : "REFUSED", outfit);
+    return applied;
+}
+
+void outfitRelease(uint32_t outfit) {
+    if (outfit != 0 && (outfit & 0xFFFFu) != 0xFFFFu && nativeExists(kReleaseOutfitCollection))
+        vh::invoke<BOOL>(kReleaseOutfitCollection, outfit);
+}
+
+BOOL spawnPedOutfit(uint64_t modelKey, Vector3 pos, float heading, uint32_t outfit, Ped* out) {
+    return spawnPed(modelKey, pos, heading, out) && out && outfitApply(*out, outfit);
 }
 
 BOOL gameFieldGet(Entity /*e*/, const char* /*name*/, double* /*value*/) {

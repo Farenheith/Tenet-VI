@@ -97,6 +97,16 @@ VH_API BOOL spawnObject(uint64_t modelKey, Vector3 pos, Object* out);
 VH_API BOOL spawnVehicle(uint64_t modelKey, Vector3 pos, float heading, Vehicle* out);
 VH_API BOOL spawnPed(uint64_t modelKey, Vector3 pos, float heading, Ped* out);
 
+// Outfits — ViceHook's collection-based dressing, same signatures as the SDK. Script thread
+// only: from a script fiber. outfitSave keeps a copy of what PED wears now (an outfit id, or 0
+// when the game gave none); outfitApply puts a saved outfit on PED; outfitRelease drops the copy;
+// spawnPedOutfit is spawnPed plus outfitApply. This port drives the game's own outfit-collection
+// natives — the mechanism ViceHook and VISE use — so upstream's effect.cpp calls work unchanged.
+VH_API uint32_t outfitSave(Ped ped);
+VH_API BOOL outfitApply(Ped ped, uint32_t outfit);
+VH_API void outfitRelease(uint32_t outfit);
+VH_API BOOL spawnPedOutfit(uint64_t modelKey, Vector3 pos, float heading, uint32_t outfit, Ped* out);
+
 // ---- Named game fields (ViceHook's field system; stats.cpp's relationship and heat extras) -------
 
 VH_API BOOL gameFieldGet(Entity e, const char* name, double* value);

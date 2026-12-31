@@ -480,8 +480,10 @@ void makeCopies() {
             } else if (there) continue;
             if (i >= g_set.copies || c.age >= 0) continue;
             const Vector3 at = ENTITY::GET_ENTITY_COORDS(me, TRUE);
+            const uint32_t outfit = outfitSave(me);
             Ped spawn{};
-            const BOOL ok = spawnPed(model, Vector3{at.x, at.y, at.z - 40}, 0, &spawn);
+            const BOOL ok = spawnPedOutfit(model, Vector3{at.x, at.y, at.z - 40}, 0, outfit, &spawn);
+            if (outfit) outfitRelease(outfit);
             if (spawn.valid()) {
                 c = {};
                 c.ped = spawn;
