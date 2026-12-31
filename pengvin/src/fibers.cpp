@@ -125,6 +125,16 @@ void pump_fibers() {
         g_current = &f;
         // Publish the fiber's stack bounds to the title's TEB for the whole turn.
         PvTebScope teb(f.low, f.high);
+        // DIAGNOSTIC: confirm the scope actually published the fiber's bounds. If gs:0x10 is not
+        // f.low here, the title's __chkstk probes the wrong stack and faults (the old crash).
+        {
+            static int s_diag = 0;  // the pump runs on the one tick thread; no atomic needed
+            const uintptr_t got = pv::teb_stack_limit_now();
+            if (got != f.low && ++s_diag <= 6)
+                pv::logf("teb diag: pump_fibers scope did NOT publish — gs:0x10=%llx want f.low=%llx (high=%llx)",
+                         (unsigned long long)got, (unsigned long long)f.low,
+                         (unsigned long long)f.high);
+        }
         swapcontext(&g_host, &f.uc);
         g_current = nullptr;
         // Back here the fiber is waiting, finished, or refused to run again.

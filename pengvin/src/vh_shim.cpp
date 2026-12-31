@@ -795,6 +795,20 @@ void enqueue_unpin(uint64_t* holder) {
     g_unpin_queue.push_back(holder);
 }
 
+// DIAGNOSTIC: verify the TEB actually holds the fiber's bounds (gs:0x10 == low) at each title
+// call. This is the exact value a title __chkstk probes; a MISMATCH here is the old crash. The
+// last "teb diag" line before a crash names the call and the TEB it ran under.
+void diag_teb(const char* stage, uint32_t n, uintptr_t low) {
+    static std::atomic<int> emitted{0};
+    if (emitted.load() > 60)
+        return;  // cap the whole diagnostic so a long session stays readable
+    const uintptr_t got = pv::teb_stack_limit_now();
+    const bool ok = low != 0 && got == low;
+    pv::logf("teb diag: spawn#%u %s — gs:0x10=%llx want=%llx %s", n, stage,
+             (unsigned long long)got, (unsigned long long)low, ok ? "ok" : "MISMATCH");
+    emitted.fetch_add(1);
+}
+
 bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells, size_t argc,
                        Entity* out) {
     const pengvin_host_api_t* h = pv::host();
@@ -829,6 +843,7 @@ bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells
     bool created;
     {
         const PvTebScope teb(low, high);
+        diag_teb("create", n, low);
         created = h->natives.invoke(create_hash, cells, argc, results, 2);
     }
     if (!created || !results[0]) {
@@ -850,6 +865,7 @@ bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells
     uint32_t pin_sig = 0;
     {
         const PvTebScope teb(low, high);
+        diag_teb("pin", n, low);
         h->memory.call_win64(h->title_base + kTaskPinRva, pin_args, 2, &pin_rax, &pin_sig);
     }
     if ((holder[0] & 0xffffffffu) == 0) {
@@ -875,6 +891,7 @@ bool spawn_create_wait(uint64_t create_hash, uint64_t type_hash, uint64_t* cells
                 bool exist_invoked = false;
                 if ((a | b) != 0) {
                     const PvTebScope teb(low, high);
+                    diag_teb("exists", n, low);
                     exist_invoked =
                         h->natives.invoke(kDoesEntityExist, exist_args, 2, exist_res, 1);
                 }

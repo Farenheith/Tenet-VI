@@ -40,6 +40,8 @@ void fiber_stack(uintptr_t* low, uintptr_t* high);
 // reads bounds that match the stack it is actually running on.
 void capture_tick_teb();
 void restore_tick_teb();
+// Diagnostic: the live TEB's StackLimit (gs:0x10) right now — what a title __chkstk probes.
+uintptr_t teb_stack_limit_now();
 
 // ---- draw queue (normalized 0..1, rendered on the overlay) ----------------------------------------
 

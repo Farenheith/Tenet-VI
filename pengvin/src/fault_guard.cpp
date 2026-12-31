@@ -272,6 +272,15 @@ void restore_tick_teb() {
     tib[1] = g_home_teb_base;
     tib[2] = g_home_teb_limit;
 }
+
+// Diagnostic helper: the live TEB's StackLimit (gs:0x10) right now — the exact value a title
+// __chkstk probes. 0 when no TEB is reachable. Used to verify a PvTebScope actually published.
+uintptr_t teb_stack_limit_now() {
+    uintptr_t teb = live_teb();
+    if (!teb)
+        return 0;
+    return reinterpret_cast<uintptr_t*>(teb)[2];
+}
 }  // namespace pv
 
 // ---- the C surface ------------------------------------------------------------------------------------
