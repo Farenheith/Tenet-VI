@@ -775,17 +775,18 @@ uint32_t task_token(const pengvin_host_api_t* h, uint64_t type_hash) {
 
 // One create-and-wait cycle: token, async create, pin, poll, verify, unpin.
 //
-// SPAWN IS RE-LANDED (g_spawn_live = true) on top of the TEB fix. The old crash was a title
-// stack-zeroing walk (it writes every page from gs:0x10-0x1000 down to a target the caller
-// passes) faulting on a guard page because the TEB StackLimit (gs:0x10) sat in a different stack
-// region than the stack actually running. Root cause, found by RE: the spawn poll yields inside
-// its PvTebScope, so the fiber suspends with the thread TEB still on the FIBER's stack; the tick
-// then ran the deferred unpin under that dirty TEB. The fix: the tick captures the script thread's
-// home TEB at entry (capture_tick_teb) and restores it before the drain (restore_tick_teb), so the
-// title's stack walk reads bounds that match the stack it is running on. The deferred-unpin
-// machinery stays — the unpin still runs off the fiber, on the tick; the TEB restore is what makes
-// that safe.
-bool g_spawn_live = true;
+// SPAWN IS DORMANT AGAIN (g_spawn_live = false). The TEB restore tried on top of this was a wrong
+// turn, but it bought real information: spawn#1's entity came ALIVE (the create+pin+poll machinery
+// works) — the crash is only the title's stack probe at 0x145647177. Two findings stand:
+//  (1) restoring the home TEB before the drain clobbers the TEB of fibers still suspended inside
+//      their PvTebScope; a fiber that resumes under the home TEB faults (rsp in the fiber's stack,
+//      gs:0x10 = home) — so the TEB cannot be restored globally behind the fibers' backs.
+//  (2) the probe writes the page BELOW gs:0x10 (si_addr = gs:0x10 − 0x1000). With a normal stack
+//      TEB, StackLimit is the bottom and the page below it is the guard — never writable. So it
+//      faults whatever stack's bounds are published. Next angle, UNTESTED: the probe may want the
+//      stack TOP at gs:0x10 (StackBase), not the StackLimit — i.e. the bounds are published the
+//      wrong way round for this probe.
+bool g_spawn_live = false;
 
 std::mutex g_unpin_lock;
 std::vector<uint64_t*> g_unpin_queue;  // holders awaiting a deferred unpin; the queue owns them
