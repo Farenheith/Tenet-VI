@@ -218,6 +218,62 @@ PvTebScope::~PvTebScope() {
     }
 }
 
+// ---- the script thread's home TEB ---------------------------------------------------------------------
+//
+// The tick callback runs on the title's script thread, but the port's fibers are pumped from that
+// same thread, and a fiber that yields (scriptWait) inside its PvTebScope suspends with the thread
+// TEB still pointing at the FIBER's stack — the RAII destructor never runs. When the tick then calls
+// into the title (the deferred unpin), the title's stack-zeroing walk reads gs:0x10, finds the
+// fiber's bounds — a different stack region — and faults on the fiber's guard page at its first
+// step. So: capture the script thread's real stack bounds once at tick entry, before any fiber can
+// dirty the TEB, and restore them before the tick runs title code.
+namespace pv {
+namespace {
+uintptr_t g_home_teb_base = 0;  // NtTib.StackBase (+0x08) of the script thread
+uintptr_t g_home_teb_limit = 0; // NtTib.StackLimit (+0x10)
+bool g_home_teb_captured = false;
+int g_teb_diag = 0;
+
+uintptr_t live_teb() {
+    uintptr_t teb = 0;
+    if (syscall(SYS_arch_prctl, ARCH_GET_GS, &teb) != 0 || teb == 0) return 0;
+    auto* tib = reinterpret_cast<uintptr_t*>(teb);
+    if (tib[6] != teb) return 0;  // the self pointer at +0x30 tells it from anything else
+    return teb;
+}
+}  // namespace
+
+void capture_tick_teb() {
+    if (g_home_teb_captured) return;
+    uintptr_t teb = live_teb();
+    if (!teb) return;
+    auto* tib = reinterpret_cast<uintptr_t*>(teb);
+    g_home_teb_base = tib[1];
+    g_home_teb_limit = tib[2];
+    if (g_home_teb_base || g_home_teb_limit) g_home_teb_captured = true;
+    pv::logf("teb: script-thread TEB at tick entry — StackBase=%llx StackLimit=%llx%s",
+             (unsigned long long)g_home_teb_base, (unsigned long long)g_home_teb_limit,
+             g_home_teb_captured ? "" : "   (empty: the host set no bounds — restore will no-op)");
+}
+
+void restore_tick_teb() {
+    if (!g_home_teb_captured) return;
+    uintptr_t teb = live_teb();
+    if (!teb) return;
+    auto* tib = reinterpret_cast<uintptr_t*>(teb);
+    if (tib[1] == g_home_teb_base && tib[2] == g_home_teb_limit) return;  // already home
+    if (g_teb_diag < 6) {
+        g_teb_diag++;
+        pv::logf("teb: a fiber left the TEB on its own stack (StackBase=%llx StackLimit=%llx) — "
+                 "restoring the script thread's home (%llx/%llx) before the tick calls the title",
+                 (unsigned long long)tib[1], (unsigned long long)tib[2],
+                 (unsigned long long)g_home_teb_base, (unsigned long long)g_home_teb_limit);
+    }
+    tib[1] = g_home_teb_base;
+    tib[2] = g_home_teb_limit;
+}
+}  // namespace pv
+
 // ---- the C surface ------------------------------------------------------------------------------------
 
 extern "C" {

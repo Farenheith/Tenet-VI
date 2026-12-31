@@ -775,16 +775,17 @@ uint32_t task_token(const pengvin_host_api_t* h, uint64_t type_hash) {
 
 // One create-and-wait cycle: token, async create, pin, poll, verify, unpin.
 //
-// SPAWN IS DORMANT (g_spawn_live = false). Deferring the unpin to the tick was NOT enough. The
-// real crash is a title stack-zeroing walk (it writes every page from gs:0x10-0x1000 down to a
-// target the caller passes). At the crash the TEB StackLimit (gs:0x10 = 0x...4c1fa000) sits in a
-// different stack region than the stack actually running (rsp/target = 0x...ab36...., ~169 MB
-// apart), so the walk faults on the guard page at its very first step — before it ever reaches
-// the target. Moving the unpin off the fiber only changed which bad context ran it; the task
-// mechanism's stack/TEB context is wrong either way. This needs the real fix (understand whose
-// stack the task machinery walks and why the TEB disagrees), not a thread shuffle. The
-// deferred-unpin machinery below stays, dormant, for when spawn is re-landed.
-bool g_spawn_live = false;
+// SPAWN IS RE-LANDED (g_spawn_live = true) on top of the TEB fix. The old crash was a title
+// stack-zeroing walk (it writes every page from gs:0x10-0x1000 down to a target the caller
+// passes) faulting on a guard page because the TEB StackLimit (gs:0x10) sat in a different stack
+// region than the stack actually running. Root cause, found by RE: the spawn poll yields inside
+// its PvTebScope, so the fiber suspends with the thread TEB still on the FIBER's stack; the tick
+// then ran the deferred unpin under that dirty TEB. The fix: the tick captures the script thread's
+// home TEB at entry (capture_tick_teb) and restores it before the drain (restore_tick_teb), so the
+// title's stack walk reads bounds that match the stack it is running on. The deferred-unpin
+// machinery stays — the unpin still runs off the fiber, on the tick; the TEB restore is what makes
+// that safe.
+bool g_spawn_live = true;
 
 std::mutex g_unpin_lock;
 std::vector<uint64_t*> g_unpin_queue;  // holders awaiting a deferred unpin; the queue owns them
@@ -1014,6 +1015,9 @@ void drain_deferred_unpins() {
     static std::atomic<uint32_t> drains{0};
     if (++drains <= 3)
         pv::logf("deferred unpin: %zu task(s) released on the tick thread", due.size());
+    // A fiber that yielded inside its PvTebScope left the thread TEB on that fiber's stack; put
+    // the script thread's home bounds back before the title's stack-zeroing walk runs.
+    pv::restore_tick_teb();
     for (uint64_t* holder : due) {
         uint64_t unpin_rax = 0;
         uint32_t unpin_sig = 0;

@@ -33,6 +33,13 @@ void drain_deferred_unpins();
 void fiber_wait(uint32_t ms);
 // The stack bounds of the fiber the pump is inside right now, 0 outside one.
 void fiber_stack(uintptr_t* low, uintptr_t* high);
+// The tick runs on the title's script thread, but the port's fibers are pumped from that same
+// thread and a fiber that yields inside its PvTebScope suspends with the thread TEB still on the
+// FIBER's stack. Capture the script thread's real bounds once at tick entry (before any fiber can
+// dirty them) and restore them before the tick calls into the title, so the title's stack walk
+// reads bounds that match the stack it is actually running on.
+void capture_tick_teb();
+void restore_tick_teb();
 
 // ---- draw queue (normalized 0..1, rendered on the overlay) ----------------------------------------
 

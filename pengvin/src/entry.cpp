@@ -18,6 +18,9 @@ int g_module_sentinel = 0;
 const HMODULE kModule = reinterpret_cast<HMODULE>(&g_module_sentinel);
 
 void tick_cb(uintptr_t /*user*/, uint32_t /*frame*/, double /*dt*/, bool /*player_ready*/) {
+    // Once, before any fiber runs: remember the script thread's real TEB stack bounds, so the
+    // tick can put them back before it calls into the title (a yielded fiber leaves them dirty).
+    pv::capture_tick_teb();
     try {
         pv::pump_fibers();
     } catch (...) {
