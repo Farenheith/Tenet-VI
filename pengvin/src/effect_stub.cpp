@@ -127,12 +127,18 @@ float g_world = 0;  // how far the world's colour has come in
 // the game itself. Flip to false for the overlay's 2D capsules (the fallback).
 constexpr bool k3DCopies = true;
 
+int g_leaves = 0;         // diagnostic: copies left behind this rewind
+bool g_toldCopy = false;  // diagnostic: a shown copy was reported once
+int g_maxTrail = 0;       // diagnostic: most copies in sight at once
+float g_maxAlpha = 0;     // diagnostic: highest alpha a copy ped reached
+
 // Out of sight is underground: place() is the only thing that moves a copy ped, to its recorded
 // state when it shows and to below the world when it does not.
 void place(const Copy& c, bool show) {
     Vector3 at = c.then.pos;
     if (!show) at.z -= 40;
     ENTITY::SET_ENTITY_COORDS_NO_OFFSET(c.ped, at, FALSE, FALSE, FALSE, 0.0f);
+    if (show && c.ped.valid()) ENTITY::SET_ENTITY_VISIBLE(c.ped, TRUE);
 }
 void hide(Copy& c) {
     c.age = -1;
@@ -155,13 +161,7 @@ void leave(int count, const State& then, float life, float clear) {
         if (!best || (best->age >= 0 && (c.age < 0 || c.age > best->age))) best = &c;
     }
     if (!best) return;
-    static bool told = false;
-    if (!told) {
-        told = true;
-        pv::logf("rewind effect: the first copy ped %llx:%llx is placed at %.1f %.1f %.1f",
-                 static_cast<unsigned long long>(best->ped.a), static_cast<unsigned long long>(best->ped.b),
-                 best->then.pos.x, best->then.pos.y, best->then.pos.z);
-    }
+    g_leaves++;
     best->then = then;
     best->age = 0;
     best->life = life;
@@ -501,11 +501,13 @@ void makeCopies() {
 void begin() {
     load();
     g_running = true, g_placed = false;
+    g_leaves = 0, g_toldCopy = false, g_maxTrail = 0, g_maxAlpha = 0;
 }
 
 void end() {
     g_running = false;
-    pv::log("rewind effect: the trail fades by itself");
+    pv::logf("rewind effect: the trail fades by itself: %d copies left behind, %s, max %d in sight at once, max alpha %.2f",
+             g_leaves, g_toldCopy ? "one came into sight" : "none came into sight", g_maxTrail, g_maxAlpha);
 }
 
 Kind kind() { return g_set.kind; }
@@ -527,6 +529,7 @@ void frame(Ped player, const State* then, const State* car, double dt) {
     }
     const Vector3 here = then ? then->pos : ENTITY::GET_ENTITY_COORDS(player, TRUE);
     std::vector<Copy*> trail = grow(g_set.copies, here, on, dt);
+    g_maxTrail = std::max(g_maxTrail, static_cast<int>(trail.size()));
 
     // Hold the recorded pose on every copy ped in use. The rewind calls poses::show() right
     // after frame(), and that is what makes them take it.
@@ -626,8 +629,25 @@ void frame(Ped player, const State* then, const State* car, double dt) {
             for (Copy* c : trail) {
                 float col[4];
                 paintCopy(*c, col);
+                g_maxAlpha = std::max(g_maxAlpha, col[3]);
                 if (c->ped.valid() && ENTITY::DOES_ENTITY_EXIST(c->ped))
                     ENTITY::SET_ENTITY_ALPHA(c->ped, static_cast<int>(col[3] * 255), FALSE);
+            }
+            if (!g_toldCopy && !trail.empty()) {
+                g_toldCopy = true;
+                Copy* c = trail[0];
+                const Vector3 at = ENTITY::GET_ENTITY_COORDS(c->ped, TRUE);
+                float col[4];
+                paintCopy(*c, col);
+                const Vector3 d{at.x - view.eye.x, at.y - view.eye.y, at.z - view.eye.z};
+                const float fwd = d.x * view.ahead.x + d.y * view.ahead.y + d.z * view.ahead.z;
+                pv::logf("rewind effect: copy diag: %d in the trail; first ped %llx:%llx exists=%d visible=%d"
+                         " at %.1f %.1f %.1f, want %.1f %.1f %.1f, fwd %.1f, pose=%d alpha=%.2f",
+                         static_cast<int>(trail.size()),
+                         static_cast<unsigned long long>(c->ped.a), static_cast<unsigned long long>(c->ped.b),
+                         ENTITY::DOES_ENTITY_EXIST(c->ped), ENTITY::IS_ENTITY_VISIBLE(c->ped),
+                         at.x, at.y, at.z, c->then.pos.x, c->then.pos.y, c->then.pos.z,
+                         fwd, c->then.pose ? 1 : 0, col[3]);
             }
         }
     }
