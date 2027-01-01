@@ -1771,26 +1771,37 @@ bool resume(const Active& a, const State& s, double cursor) {
     // Diagnostic (retire once the forgiveness is understood): follow the peds whose aggression we care
     // about -- at odds with the player, or carrying a reaction task then or now -- so a "he forgave me"
     // report ties to the branch that ran and to what its task looked like. Bounded per rewind.
-    const bool emotional = s.cross || (now_.slot >= 0 && now_.slot < 3) || (s.doing.slot >= 0 && s.doing.slot < 3)
-        || PED::_GET_IS_PED_IN_DISPUTE_WITH_PED(a.e, g_player);
+    const bool disputeNow = PED::_GET_IS_PED_IN_DISPUTE_WITH_PED(a.e, g_player);
+    const bool emotional = s.cross || (now_.slot >= 0 && now_.slot < 3) || (s.doing.slot >= 0 && s.doing.slot < 3) || disputeNow;
     const bool traced = emotional && g_traced < 32;
     if (traced) g_traced++;
-    auto trace = [&](const char* branch, bool given_) {
+    auto trace = [&](const char* branch, bool given_, bool refought_) {
         if (!traced) return;
-        char tr[320];
+        char tr[352];
         snprintf(tr, sizeof(tr),
-            "resume trace: ped %llx cross=%d doing(sl=%d tp=%04x copy=%d) now(sl=%d tp=%04x) same=%d forgiven=%d reacts=%d branch=%s given=%d",
-            (unsigned long long)a.e.a, s.cross ? 1 : 0, s.doing.slot, s.doing.type, s.doing.copy ? 1 : 0,
-            now_.slot, now_.type, tasks::same(now_, s.doing) ? 1 : 0, forgiven ? 1 : 0, reacts ? 1 : 0, branch, given_ ? 1 : 0);
+            "resume trace: ped %llx cross=%d disputeNow=%d doing(sl=%d tp=%04x copy=%d) now(sl=%d tp=%04x) same=%d forgiven=%d reacts=%d branch=%s given=%d refought=%d",
+            (unsigned long long)a.e.a, s.cross ? 1 : 0, disputeNow ? 1 : 0, s.doing.slot, s.doing.type, s.doing.copy ? 1 : 0,
+            now_.slot, now_.type, tasks::same(now_, s.doing) ? 1 : 0, forgiven ? 1 : 0, reacts ? 1 : 0, branch, given_ ? 1 : 0, refought_ ? 1 : 0);
         logLine(tr);
+    };
+    // A ped at odds with the player when the recording looked must still be at odds afterwards. The rewind
+    // drops the quarrel and the task handed back does not carry the hostility with it, so the ped forgives.
+    // No native sets a dispute, so put them back in the fight the way the engine itself does (kerosene's
+    // fight()) -- for the peds seen as hostile then, and only those.
+    auto reFight = [&]() -> bool {
+        if (!s.cross || !ENTITY::DOES_ENTITY_EXIST(a.e) || ENTITY::IS_ENTITY_DEAD(a.e)) return false;
+        TASK::TASK_COMBAT_PED(a.e, g_player, 0, 0, 0, 0);
+        return true;
     };
     if (!a.live.revived && !s.doing.copy) {  // no room to keep what they did: at least they forget what had not happened
         if (reacts) TASK::CLEAR_PED_TASKS(a.e, TRUE, FALSE), g_forgot++;
-        trace("no-copy", false);
+        const bool rf = reFight();
+        trace("no-copy", false, rf);
         return false;
     }
     if (!a.live.revived && !forgiven && tasks::same(now_, s.doing) && now_.chain == s.doing.chain) {
-        trace("same-kept", false);
+        const bool rf = reFight();
+        trace("same-kept", false, rf);
         return false;
     }
     // What it reacts to now (main event or secondary look-at/flinch) had not happened then.
@@ -1801,7 +1812,8 @@ bool resume(const Active& a, const State& s, double cursor) {
         if (!s.vehicle.valid()) TASK::TASK_WANDER_STANDARD(a.e, 10.0f, 10);
         else if (s.seat == -1) TASK::TASK_VEHICLE_DRIVE_WANDER(a.e, s.vehicle, 15.0f, kDriveStyle, FALSE);
     }
-    trace("give", given);
+    const bool rf = reFight();
+    trace("give", given, rf);
     return given;
 }
 
