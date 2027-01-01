@@ -2,10 +2,45 @@
 
 #include "tasks.h"
 
+#include <cstdio>
 #include <cstring>
 
 namespace tasks {
 namespace {
+
+// Diagnostics: every stage of the task chain fails silently -- PV_TRY swallows the fault, a null
+// pool or an unreadable component just returns false -- so "0 tasks kept" in the rewind summary
+// cannot be traced to a stage. Each guarded stage records where it stopped; the first occurrence
+// of each is logged. The checks themselves are untouched.
+int g_readFail = 0;  // readGuarded: 1 ped object, 2 not a ped, 3 no component, 4 no root, 5 fault
+int g_copyFail = 0;  // copyGuarded: 1 no pool, 2 pool over limit, 3 outside pool, 4 no clone, 5 pure-call, 6 fault
+bool g_toldRead[6] = {};
+bool g_toldCopy[7] = {};
+bool g_toldGiveFault = false, g_toldFirstCopy = false, g_toldGiven = false;
+
+void logReadFail() {
+    const int s = g_readFail;
+    if (s >= 1 && s <= 5 && !g_toldRead[s]) {
+        g_toldRead[s] = true;
+        logLine(s == 1 ? "tasks: a read found no ped object behind the entity"
+              : s == 2 ? "tasks: a read target is not a ped (its type is not 3)"
+              : s == 3 ? "tasks: a ped carries no task component"
+              : s == 4 ? "tasks: a ped's task component has no root in any of the six slots"
+                       : "tasks: reading a ped's task faulted; the guard took it");
+    }
+}
+void logCopyFail() {
+    const int s = g_copyFail;
+    if (s >= 1 && s <= 6 && !g_toldCopy[s]) {
+        g_toldCopy[s] = true;
+        logLine(s == 1 ? "tasks: the task pool pointer is null"
+              : s == 2 ? "tasks: the game's task pool is over the copy limit"
+              : s == 3 ? "tasks: the task lies outside the pool the copier knows"
+              : s == 4 ? "tasks: a task carries no clone function"
+              : s == 5 ? "tasks: a task's clone is the pure-call stub"
+                       : "tasks: copying a task faulted; the guard took it");
+    }
+}
 
 // Build 1.0.2.1. The ped task component has five trees; the first, at +0xA80, is what the body does, one slot per priority.
 // Vehicles have their own CVehicleIntelligence component (0x4FE39F0) with 4 task trees: T0 (+0x78) primary driving mission,
@@ -25,12 +60,23 @@ bool g_abandoned = false;
 
 uint8_t* gameImage() {
     size_t size = 0;
-    auto* g = getGameVersion() == 1794606036 ? static_cast<uint8_t*>(getGameImage(&size)) : nullptr;
-    return g && !memcmp(g + kEntityOf, "\x41\x57\x41\x56\x41\x54\x56\x57\x53\x48\x83\xec\x38", 13) &&
-                   !memcmp(g + kTaskComp, "\x89\xc8\x25\x00\x00\x3e\x00\x3d\x00\x00\x06\x00", 12) &&
-                   !memcmp(g + kGiveTask, "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53\x48\x83\xec\x78", 16)
-               ? g
-               : nullptr;
+    const uint32_t ver = getGameVersion();
+    auto* g = ver == 1794606036 ? static_cast<uint8_t*>(getGameImage(&size)) : nullptr;
+    if (!g) {
+        logLine(ver == 1794606036 ? "tasks: the game image is not mapped; ped and vehicle tasks stay unread"
+                                  : "tasks: the version gate saw a different build; ped and vehicle tasks stay unread");
+        return nullptr;
+    }
+    const bool e = !memcmp(g + kEntityOf, "\x41\x57\x41\x56\x41\x54\x56\x57\x53\x48\x83\xec\x38", 13);
+    const bool t = !memcmp(g + kTaskComp, "\x89\xc8\x25\x00\x00\x3e\x00\x3d\x00\x00\x06\x00", 12);
+    const bool v = !memcmp(g + kGiveTask, "\x41\x57\x41\x56\x41\x55\x41\x54\x56\x57\x55\x53\x48\x83\xec\x78", 16);
+    if (!e || !t || !v) {
+        logLine(!e ? "tasks: the entity-resolver signature did not match this image"
+              : !t ? "tasks: the task-component signature did not match this image"
+                   : "tasks: the give-task signature did not match this image");
+        return nullptr;
+    }
+    return g;
 }
 
 bool hasVehicleIntel(uint8_t* g) {
@@ -102,9 +148,10 @@ bool readVehicleGuarded(uint8_t* g, const Entity* e, VehicleDoing* out) {
 bool readGuarded(uint8_t* g, const Entity* e, Doing* out) {
     PV_TRY {
         auto* ped = reinterpret_cast<uint8_t* (*)(const Entity*)>(g + kEntityOf)(e);
-        if (!ped || ped[0x30] != 3) return false;
+        if (!ped) { g_readFail = 1; return false; }
+        if (ped[0x30] != 3) { g_readFail = 2; return false; }
         auto* comp = reinterpret_cast<uint8_t* (*)(uint32_t)>(g + kTaskComp)(*reinterpret_cast<uint32_t*>(ped + 0x9C));
-        if (!comp) return false;
+        if (!comp) { g_readFail = 3; return false; }
         auto** roots = reinterpret_cast<uint8_t**>(comp + kRoots);
         for (int i = 0; i < kSlots; i++) {
             if (!roots[i]) continue;
@@ -114,13 +161,14 @@ bool readGuarded(uint8_t* g, const Entity* e, Doing* out) {
             out->slot = static_cast<int8_t>(i);
             break;
         }
-        if (out->slot < 0) return false;
+        if (out->slot < 0) { g_readFail = 4; return false; }
         const int n = *reinterpret_cast<int*>(comp + kRunningCount);
         const auto* running = reinterpret_cast<uint32_t*>(comp + kRunning);
         for (int i = 0; i < n && i < 26; i++)
             if (!(running[i] >> 12 & 15) && static_cast<int>(running[i] >> 8 & 15) == out->slot) out->chain += (running[i] >> 16) * 0x9E3779B1u;
         return true;
     } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+        g_readFail = 5;
         return false;
     }
 }
@@ -130,11 +178,15 @@ struct Pool { uint8_t* items; uint32_t stride, capacity, used; };
 void* copyGuarded(uint8_t* g, uint8_t* task) {
     PV_TRY {
         const auto* pool = *reinterpret_cast<Pool**>(g + kTaskPool);
-        if (!pool || pool->used > kPoolLimit || task < pool->items || task >= pool->items + static_cast<size_t>(pool->stride) * pool->capacity) return nullptr;
+        if (!pool) { g_copyFail = 1; return nullptr; }
+        if (pool->used > kPoolLimit) { g_copyFail = 2; return nullptr; }
+        if (task < pool->items || task >= pool->items + static_cast<size_t>(pool->stride) * pool->capacity) { g_copyFail = 3; return nullptr; }
         auto** vtable = *reinterpret_cast<void***>(task);
-        if (!vtable || !vtable[4] || vtable[4] == g + kPureCall) return nullptr;
+        if (!vtable || !vtable[4]) { g_copyFail = 4; return nullptr; }
+        if (vtable[4] == g + kPureCall) { g_copyFail = 5; return nullptr; }
         return reinterpret_cast<void* (*)(void*)>(vtable[4])(task);
     } PV_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+        g_copyFail = 6;
         return nullptr;
     }
 }
@@ -210,21 +262,52 @@ bool same(const Doing& a, const Doing& b) { return a.slot == b.slot && a.root ==
 
 Doing read(const Entity& e, const Doing* before, bool wantCopy) {
     Doing d;
-    if (!game() || !readGuarded(game(), &e, &d)) return {};
+    uint8_t* g = game();
+    if (!g) return {};  // game() logged why it refused
+    if (!readGuarded(g, &e, &d)) {
+        logReadFail();
+        return {};
+    }
     if (before && same(*before, d)) d.copy = before->copy;
     if (!d.copy && wantCopy && g_held < kMostHeld) {
-        if (void* task = copyGuarded(game(), reinterpret_cast<uint8_t*>(d.root))) {
+        if (void* task = copyGuarded(g, reinterpret_cast<uint8_t*>(d.root))) {
             g_held++;
             d.copy = std::shared_ptr<void>(task, [](void* t) { if (!g_abandoned) destroy(t), g_held--; });
+            if (!g_toldFirstCopy) {
+                g_toldFirstCopy = true;
+                char line[112];
+                snprintf(line, sizeof(line), "tasks: the first task copy was taken (slot %d, type %04x, %d held)", d.slot, d.type, g_held);
+                logLine(line);
+            }
+        } else {
+            logCopyFail();
         }
     }
     return d;
 }
 
 bool give(const Entity& e, const Doing& then) {
-    if (!game() || !then.copy) return false;
-    void* task = copyGuarded(game(), static_cast<uint8_t*>(then.copy.get()));
-    return task && giveGuarded(game(), &e, task);
+    uint8_t* g = game();
+    if (!g || !then.copy) return false;
+    void* task = copyGuarded(g, static_cast<uint8_t*>(then.copy.get()));
+    if (!task) {
+        logCopyFail();  // the stage line says why the clone failed
+        return false;
+    }
+    if (!giveGuarded(g, &e, task)) {
+        if (!g_toldGiveFault) {
+            g_toldGiveFault = true;
+            logLine("tasks: giving a task back faulted; the guard took it");
+        }
+        return false;
+    }
+    if (!g_toldGiven) {
+        g_toldGiven = true;
+        char line[112];
+        snprintf(line, sizeof(line), "tasks: the first held task was given back (slot %d, type %04x)", then.slot, then.type);
+        logLine(line);
+    }
+    return true;
 }
 
 VehicleDoing readVehicle(const Entity& e, const VehicleDoing* before, bool wantCopy) {
