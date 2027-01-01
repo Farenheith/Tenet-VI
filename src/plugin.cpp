@@ -1689,7 +1689,11 @@ void startRewind() {
                 }
             }
             // Or they see the player's car come at them all through the rewind, and jump aside when it ends.
-            if (!back.isVehicle && !back.isObject && e != g_player && !PED::_GET_BLOCKING_OF_NON_TEMPORARY_EVENTS(e)) {
+            // Not the ped at odds with the player: deafening him swallows the very hostility the rewind has
+            // to hand back intact -- the trace caught the quarrel gone (disputeNow=0) the moment he was made
+            // to notice nothing -- so he keeps his hearing and stays angry across it.
+            if (!back.isVehicle && !back.isObject && e != g_player && !PED::_GET_BLOCKING_OF_NON_TEMPORARY_EVENTS(e)
+                && !PED::_GET_IS_PED_IN_DISPUTE_WITH_PED(e, g_player)) {
                 PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(e, TRUE);
                 g_deaf.push_back(e);
             }
