@@ -1734,6 +1734,7 @@ void startRewind() {
 int g_forgot = 0;  // reactions taken away without a task to give back
 
 int g_forgave = 0;
+int g_traced = 0;  // diagnostic: resume() follows the peds whose aggression matters, bounded per rewind
 
 // A quarrel with the player is kept apart from the tasks: with those alone taken away, they get angry again seconds later.
 bool forgive(const Ped& e) {
@@ -1767,11 +1768,31 @@ bool resume(const Active& a, const State& s, double cursor) {
     if (!a.live.revived && ENTITY::IS_ENTITY_A_MISSION_ENTITY(a.e)) return false;  // a mission directs its own
     const bool forgiven = !s.cross && forgive(a.e);  // the reaction itself may be older than the quarrel: a honk, then the crash
     const bool reacts = now_.slot >= 0 && now_.slot < 3 && (forgiven || !tasks::same(now_, s.doing));
+    // Diagnostic (retire once the forgiveness is understood): follow the peds whose aggression we care
+    // about -- at odds with the player, or carrying a reaction task then or now -- so a "he forgave me"
+    // report ties to the branch that ran and to what its task looked like. Bounded per rewind.
+    const bool emotional = s.cross || (now_.slot >= 0 && now_.slot < 3) || (s.doing.slot >= 0 && s.doing.slot < 3)
+        || PED::_GET_IS_PED_IN_DISPUTE_WITH_PED(a.e, g_player);
+    const bool traced = emotional && g_traced < 32;
+    if (traced) g_traced++;
+    auto trace = [&](const char* branch, bool given_) {
+        if (!traced) return;
+        char tr[320];
+        snprintf(tr, sizeof(tr),
+            "resume trace: ped %llx cross=%d doing(sl=%d tp=%04x copy=%d) now(sl=%d tp=%04x) same=%d forgiven=%d reacts=%d branch=%s given=%d",
+            (unsigned long long)a.e.a, s.cross ? 1 : 0, s.doing.slot, s.doing.type, s.doing.copy ? 1 : 0,
+            now_.slot, now_.type, tasks::same(now_, s.doing) ? 1 : 0, forgiven ? 1 : 0, reacts ? 1 : 0, branch, given_ ? 1 : 0);
+        logLine(tr);
+    };
     if (!a.live.revived && !s.doing.copy) {  // no room to keep what they did: at least they forget what had not happened
         if (reacts) TASK::CLEAR_PED_TASKS(a.e, TRUE, FALSE), g_forgot++;
+        trace("no-copy", false);
         return false;
     }
-    if (!a.live.revived && !forgiven && tasks::same(now_, s.doing) && now_.chain == s.doing.chain) return false;
+    if (!a.live.revived && !forgiven && tasks::same(now_, s.doing) && now_.chain == s.doing.chain) {
+        trace("same-kept", false);
+        return false;
+    }
     // What it reacts to now (main event or secondary look-at/flinch) had not happened then.
     if (now_.slot >= 0 && now_.slot < 3) TASK::CLEAR_PED_TASKS(a.e, TRUE, FALSE);
     TASK::CLEAR_PED_SECONDARY_TASK(a.e);
@@ -1780,6 +1801,7 @@ bool resume(const Active& a, const State& s, double cursor) {
         if (!s.vehicle.valid()) TASK::TASK_WANDER_STANDARD(a.e, 10.0f, 10);
         else if (s.seat == -1) TASK::TASK_VEHICLE_DRIVE_WANDER(a.e, s.vehicle, 15.0f, kDriveStyle, FALSE);
     }
+    trace("give", given);
     return given;
 }
 
@@ -1987,13 +2009,21 @@ void finishRewind(double cursor) {
         if (!ENTITY::DOES_ENTITY_EXIST(e) || ENTITY::IS_ENTITY_DEAD(e)) continue;
         const int slot = tasks::read(e, nullptr, false).slot;
         if (slot >= 0 && slot < 3) TASK::CLEAR_PED_TASKS(e, TRUE, FALSE), g_forgot++;
-        forgive(e);
+        const bool forgave = forgive(e);
+        // Diagnostic (retire with the resume trace): a newcomer that was aggressive -- a reaction task
+        // taken away or a quarrel forgiven -- is how a ped the recording never saw gets calmed.
+        if ((slot >= 0 && slot < 3) || forgave) {
+            char nl[160];
+            snprintf(nl, sizeof(nl), "newcomer trace: ped %llx reaction(sl=%d) forgave=%d", (unsigned long long)e.a, slot, forgave ? 1 : 0);
+            logLine(nl);
+        }
     }
     g_newcomers.clear();
     g_deafUntil = cursor + kDeaf;
     snprintf(cars, sizeof(cars), "Rewind: %zu peds noticed nothing, %d reactions taken away without a task, %d quarrels with the player forgotten, %zu cars of the mod's on the road, %d lost in the rewind, %d with their headlights on again", g_deaf.size(), g_forgot, g_forgave, g_kept.size(), lost, relit);
     logLine(cars);
     g_forgot = g_forgave = 0;
+    g_traced = 0;
     g_pushUntil = cursor + kPushSeconds;
     g_startUntil = cursor + kStartSeconds;
     tellUnmended(removeProj);
