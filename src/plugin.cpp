@@ -1789,13 +1789,17 @@ bool resume(const Active& a, const State& s, double cursor) {
             now_.slot, now_.type, tasks::same(now_, s.doing) ? 1 : 0, forgiven ? 1 : 0, reacts ? 1 : 0, branch, given_ ? 1 : 0, refought_ ? 1 : 0);
         logLine(tr);
     };
-    // A ped at odds with the player when the recording looked must still be at odds afterwards. The rewind
-    // drops the quarrel, deafs recorded peds so they do not react to it, and the task handed back does not
-    // carry the hostility -- last round the combat task went to a deaf ped and it still forgave. Lift the
-    // deafening, then put him back in the fight the way the engine itself does (kerosene's fight()).
+    // The rewind drops the quarrel and no native sets a dispute back -- VI_CLEAR_PED_INTERACTION only
+    // clears it. rel_player_enemy would restore the hostility, but it is permanent and stronger than the
+    // quarrel was, so wake the ped the way the game's own scripts make peds hostile instead: not
+    // distracted, not inattentive, minimum alertness raised -- temporary states, not a lasting enmity --
+    // and the fight task on top.
     auto reFight = [&]() -> bool {
         if (!s.cross || !ENTITY::DOES_ENTITY_EXIST(a.e) || ENTITY::IS_ENTITY_DEAD(a.e)) return false;
         PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(a.e, FALSE);
+        vh::invoke<void>(0x3AF3ADE13DC2D490ull, a.e, FALSE);  // VI_SET_PED_DISTRACTED(ped, false)
+        vh::invoke<void>(0xF06F288995004337ull, a.e, FALSE);  // VI_SET_PED_INATTENTIVE(ped, false)
+        vh::invoke<void>(0x9BA014F6206A6627ull, a.e, 4);      // VI_SET_PED_MIN_ALERTNESS(ped, 4)
         TASK::TASK_COMBAT_PED(a.e, g_player, 0, 0, 0, 0);
         return true;
     };
