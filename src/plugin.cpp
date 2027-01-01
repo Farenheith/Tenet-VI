@@ -1772,24 +1772,26 @@ bool resume(const Active& a, const State& s, double cursor) {
     // about -- at odds with the player, or carrying a reaction task then or now -- so a "he forgave me"
     // report ties to the branch that ran and to what its task looked like. Bounded per rewind.
     const bool disputeNow = PED::_GET_IS_PED_IN_DISPUTE_WITH_PED(a.e, g_player);
+    const bool wasDeaf = PED::_GET_BLOCKING_OF_NON_TEMPORARY_EVENTS(a.e);  // the rewind deafs recorded peds; does that swallow the hostility?
     const bool emotional = s.cross || (now_.slot >= 0 && now_.slot < 3) || (s.doing.slot >= 0 && s.doing.slot < 3) || disputeNow;
     const bool traced = emotional && g_traced < 32;
     if (traced) g_traced++;
     auto trace = [&](const char* branch, bool given_, bool refought_) {
         if (!traced) return;
-        char tr[352];
+        char tr[368];
         snprintf(tr, sizeof(tr),
-            "resume trace: ped %llx cross=%d disputeNow=%d doing(sl=%d tp=%04x copy=%d) now(sl=%d tp=%04x) same=%d forgiven=%d reacts=%d branch=%s given=%d refought=%d",
-            (unsigned long long)a.e.a, s.cross ? 1 : 0, disputeNow ? 1 : 0, s.doing.slot, s.doing.type, s.doing.copy ? 1 : 0,
+            "resume trace: ped %llx cross=%d disputeNow=%d deaf=%d doing(sl=%d tp=%04x copy=%d) now(sl=%d tp=%04x) same=%d forgiven=%d reacts=%d branch=%s given=%d refought=%d",
+            (unsigned long long)a.e.a, s.cross ? 1 : 0, disputeNow ? 1 : 0, wasDeaf ? 1 : 0, s.doing.slot, s.doing.type, s.doing.copy ? 1 : 0,
             now_.slot, now_.type, tasks::same(now_, s.doing) ? 1 : 0, forgiven ? 1 : 0, reacts ? 1 : 0, branch, given_ ? 1 : 0, refought_ ? 1 : 0);
         logLine(tr);
     };
     // A ped at odds with the player when the recording looked must still be at odds afterwards. The rewind
-    // drops the quarrel and the task handed back does not carry the hostility with it, so the ped forgives.
-    // No native sets a dispute, so put them back in the fight the way the engine itself does (kerosene's
-    // fight()) -- for the peds seen as hostile then, and only those.
+    // drops the quarrel, deafs recorded peds so they do not react to it, and the task handed back does not
+    // carry the hostility -- last round the combat task went to a deaf ped and it still forgave. Lift the
+    // deafening, then put him back in the fight the way the engine itself does (kerosene's fight()).
     auto reFight = [&]() -> bool {
         if (!s.cross || !ENTITY::DOES_ENTITY_EXIST(a.e) || ENTITY::IS_ENTITY_DEAD(a.e)) return false;
+        PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(a.e, FALSE);
         TASK::TASK_COMBAT_PED(a.e, g_player, 0, 0, 0, 0);
         return true;
     };
